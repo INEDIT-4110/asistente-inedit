@@ -1,0 +1,8 @@
+# Normaliza saltos de línea a LF en el repo (se despliega en Linux).
+* text=auto eol=lf
+
+# Binarios que no deben normalizarse.
+*.xlsx binary
+*.png binary
+*.jpg binary
+*.ico binary

@@ -1,0 +1,91 @@
+# Registro de Mejoras — Sistema INEDIT · v6
+
+*Versión del registro (una por feedback/entrega). El sistema, el proyecto y el asistente siguen en **V1**.*
+*Esta versión documenta la **aplicación completa del lote v6 al asistente**: corrección de la Ñ y de los sinónimos, calibración del diccionario y del validador contra el **catálogo real (1.441 productos)** y contra **productos reales buscados en internet**, tres funciones nuevas, y el rediseño de la interfaz. Todo lo aplicado fue verificado con una batería de **36 pruebas automatizadas (36 ✓ / 0 ✗)** y con la **auditoría del catálogo real**.*
+
+---
+
+## 1. Correcciones de fondo aplicadas (las 3 pendientes + 2 halladas en esta ronda)
+
+| # | Corrección | Estado | Cómo quedó implementada |
+|---|---|---|---|
+| 1 | **Ñ conservada** (revertir Ñ→N) | ✅ Aplicada | La regla canónica del sistema es **conservar la Ñ** (UÑA→**UÑ**); el asistente hacía lo contrario en cuatro puntos y todos se corrigieron: el segundo ejemplo canónico (ahora **MA-UÑ-16-MD**, "UÑ uña con la Ñ CONSERVADA"), la regla de caracteres ("A-Z **CON LA Ñ CONSERVADA**, sin tildes"), el comentario del validador y el chequeo mismo (ahora solo las **tildes** advierten; la Ñ pasa y el patrón de abreviaturas acepta `[A-ZÑ]`). **Nota de trazabilidad:** los ítems 9 y 10 del Registro v5 documentaban el criterio contrario (Ñ→N); esta versión los **deroga**. Verificado: el catálogo real de Eléctricos tiene 0 referencias con Ñ, así que la corrección aplica hacia adelante sin tocar dato vivo. |
+| 2 | **Sinónimos de BOMBILLO depurados** | ✅ Aplicada | Se eliminaron **"lámpara E27"** y **"luz"** de la línea de sinónimos. Quedan solo **foco/bombilla → BOMBILLO**. LÁMPARA es producto propio (LÁMPARAS LED ×47, DE MESA ×8, DECORATIVAS ×7, SOLARES ×4 en el catálogo real; códigos LL/LD/LM del propio diccionario), y "luz" sola nunca identifica un producto. |
+| 3 | **Bala LED integrada** | ✅ Aplicada | **BA = Bala LED** y **MB = Mini bala LED** entran al diccionario de producto base, con la regla explícita de que bala y mini bala **jamás** son sinónimo de bombillo (categoría propia: de piso, cuadrada, redonda, mini). La **colisión BL** del catálogo real (11 referencias de bala usan `BL-`, que es Bombillo LED) queda documentada como hallazgo de migración en §8: hacia adelante, bala = BA. |
+| 4 | **"multitoma/extensión/zapatilla → REGLETA" (invertido)** — *hallazgo nuevo de esta ronda* | ✅ Aplicada | El sinónimo estaba **al revés**: MULTITOMA es la categoría real (29 productos, referencias `MT-`, y "MT Multitoma" ya estaba en el diccionario), mientras que **REGLETA en Eléctricos es una luminaria** (p. ej. `RG-110-1,20-AR-65` = REGLETA LED). Además **EXTENSIÓN es producto propio** (8 referencias reales `ET-`: cable largo con toma en el extremo). Corrección: **zapatilla → MULTITOMA**; "regleta" pasa a **término ambiguo** con pregunta (¿multitoma o regleta LED?); **ET Extensión** entra al diccionario. |
+| 5 | **"alambre/conductor/cordón → CABLE" eliminado** — *hallazgo nuevo de esta ronda* | ✅ Aplicada | **ALAMBRE** (conductor **sólido**, 52 productos reales, `AL-`) y **CABLE** (conductor **trenzado/flexible**, 129 productos, `CB-`) son productos distintos — el propio diccionario ya los separaba (AL/CB) y el sinónimo lo contradecía. Corrección: queda **cordón/dúplex → CABLE**; "conductor" pasa a **término ambiguo** con pregunta (¿alambre o cable?). |
+
+## 2. Regla nueva embebida: "un producto propio nunca es sinónimo de otro" + términos ambiguos
+
+Se añadió a la base de reglas un bloque explícito que generaliza el patrón de errores 2–5: **LÁMPARA ≠ BOMBILLO ≠ BALA LED**; **ALAMBRE ≠ CABLE**; **MULTITOMA ≠ EXTENSIÓN ≠ REGLETA LED**; **TOMACORRIENTE (hembra, de pared) ≠ CLAVIJA (macho, del cable)**; **INTERRUPTOR (suiche de pared) ≠ BREAKER (protección) ≠ SWITCH (componente electrónico de pines)**. Y una lista de **términos ambiguos que disparan pregunta con botones, nunca adivinanza**: "lámpara" con atributos de foco (E27, 9W), "enchufe", "regleta", "switch", "conductor", "luz". También se retiró "enchufe" y "switch" de los mapeos directos por esta razón (el catálogo real tiene CLAVIJAS ×44 y SWITCH de electrónica ×25 como productos propios).
+
+## 3. Diccionario calibrado con el catálogo real
+
+Las entradas nuevas no se inventaron: se extrajeron los **prefijos ya en uso** en las 1.441 referencias reales y se desambiguó donde había choque **dentro del mismo tipo** (la regla de posición solo permite repetir entre tipos distintos):
+
+| Nueva entrada | Criterio |
+|---|---|
+| **BA** Bala LED · **MB** Mini bala LED | MB ya se usa (×4); BL estaba tomado por Bombillo LED → bala pasa a BA hacia adelante. |
+| **CV** Clavija · **CU** Curva conduit | El catálogo real usa CV para clavijas (×11); la Curva (que tenía CV en el diccionario) pasa a CU. |
+| **TA** Tablero | El catálogo usa TB (×21) pero TB es Tubo conduit (colisión real activa) → tablero = TA hacia adelante. |
+| **PR** Portalámparas · **PI** Pila | Ambos usaban PL en el catálogo (×18 y ×2), que es Panel LED (×153) → PR y PI hacia adelante. |
+| **AP** Aplique LED | El catálogo usa AL (×17), tomado por Alambre (×52) → AP. |
+| **CA** Canaleta | CN estaba tomado por Conector. |
+| **MD** Medidor | Ya en uso real (×5); convive por posición con MD Madera (material, otro negocio). |
+| **CT** Cinta aislante | Ya en uso real (×8); convive por posición con CT Centelsa (marca) — ejemplo añadido a la regla de posición. |
+| **ET** Extensión · **SW** Switch (componente) · **PY** Proyector | Ya en uso real (×8, ×25, ×1). |
+
+**Familias del negocio Eléctricos ampliadas** con lo que el catálogo real necesita: **ELECTRÓNICA Y COMPONENTES**, **ENERGÍA Y PILAS**, **ILUMINACIÓN DECORATIVA**; y la regla anti-genéricos se reforzó: la familia tampoco puede ser de **material** (PVC, EMT) ni de **temporada** (NAVIDAD → es iluminación decorativa).
+
+## 4. Huecos nuevos de valores y formatos (encontrados con productos reales)
+
+| Hueco | Evidencia real | Regla v6 aplicada |
+|---|---|---|
+| **Kelvin fuera de la lista** | Bombillo llama Lexmana LB307: **1500K** (búsqueda web) | Regla general: **todo Kelvin va a 2 dígitos**, esté o no en la lista (1500K→**15**). El validador advierte cualquier Kelvin de 4 dígitos como último segmento (1500–6500), sin confundir códigos de chip (2835/5050). |
+| **Potencias/valores decimales** | Bombillo pera Lexmana LB2065: **1.5W** (web); `PS-RD-2P-0.5A` (catálogo real) | La **coma nunca** va en la referencia; si hay unidad menor razonable se sintetiza (**1,20M→120CM→120**); si **no** la hay, el decimal se conserva con **punto** como excepción técnica (**1.5W→1.5**; 0.5A→0.5). |
+| **Unidad PCS (y otras)** | `LUCES LED ESTRELLA 66PCS…` (catálogo real, NAVIDAD) | 66PCS→**66**; el detector de unidades pegadas suma PCS, KW, MAH y LM. |
+| **Rangos en milímetros** | Tubería **Pavco Novafort S4 (160mm a 400mm)** (búsqueda web) | La regla de rango y el chequeo del validador se **generalizaron a cualquier unidad**: nombre `160MM-400MM`, referencia **160/400** (antes solo se detectaban pulgadas). |
+| **Fracciones mixtas** | 18 referencias reales EMT: `1/1/2` (= 1½") | Patrón **permitido y documentado**: la barra también expresa la mixta (1/1/2), además de fracción (1/2) y rango (4/20). |
+| **Calibres compuestos con "+"** | 7 referencias reales de CABLE: `3x8+8`, `3x4/0+2/0` | El **+** se conserva como notación técnica de calibres compuestos, junto a la x de medidas compuestas. |
+| **ref = código de barras recalibrado** | **1.090 productos reales** tienen código de barras idéntico a su referencia INEDIT | Ese es el **diseño del sistema** ("si no hay código real, el código de barras refleja la referencia INEDIT", Partes VI/XIII): el chequeo heredado de v5 los habría marcado a todos en falso. Ahora solo bloquea cuando ambos son un **número largo tipo barcode** (83 casos reales, que son justamente el error). |
+
+## 5. Funciones nuevas del asistente
+
+1. **Auditoría del catálogo** (vista Catálogo → "Auditar catálogo"): aplica todas las verificaciones de calidad (Parte XI) al catálogo completo del negocio — código de barras en la referencia, duplicados de referencia/código/nombre, campos vacíos y formato de referencia — y presenta: **salud del catálogo (%)**, resumen **por tipo con filtros**, lista de hallazgos y **exportación del informe a Excel**. No modifica nada (corrección hacia adelante, Parte XVI); los productos con código del proveedor (nivel 3) solo se revisan por unicidad y campos.
+2. **Buscador del catálogo**: filtra en vivo por nombre, referencia, categoría, familia, marca o código de barras, con contador de resultados — indispensable con catálogos de más de mil productos.
+3. **Gestión del aprendizaje** (vista Negocios): panel del negocio activo con sus **abreviaturas y sinónimos aprendidos**, cada uno eliminable. Cierra el ciclo de gobernanza: el asistente propone, el negocio aprende al guardar, y el **Supervisor puede depurar** lo aprendido (Parte XVI).
+4. **Lote con avisos**: los productos guardados en lote que traen avisos de formato ahora se **cuentan** en el resumen y remiten a la Auditoría.
+5. **Capacidad de respuesta**: `max_tokens` 1400 → **2000** para productos con muchos atributos; el patrón de aprendizaje de abreviaturas acepta la Ñ.
+
+## 6. Interfaz rediseñada
+
+- **Identidad alineada con el Sistema Maestro**: encabezado **navy #1B2A4A** con trama técnica de puntos cian, el **cian #07C7E7 se mantiene como color principal** de acción, y tipografías **IBM Plex Sans / IBM Plex Mono** (con respaldo del sistema) — la app y los documentos ahora hablan el mismo lenguaje visual.
+- **Firma visual**: en la ficha en vivo, la **referencia inteligente se desglosa en sus segmentos** — chips monoespaciados unidos por guiones cian — haciendo visible el "espejo del nombre" (Parte V), el corazón del sistema.
+- Fila de **estadísticas del catálogo** (productos, familias, categorías, salud), **estados vacíos** con icono y guía, **atributos como tabla de especificaciones** con cebra, indicador "Aplicando la base de reglas" con **puntos animados**, pestañas píldora sobre el navy, avisos de formato visibles también **al editar** un producto, foco visible en todos los campos y animaciones que respetan `prefers-reduced-motion`.
+
+## 7. Pruebas realizadas (prueba y error de esta ronda)
+
+- **Batería de 36 pruebas** automatizadas en Node sobre el validador (Ñ y tildes, unidades pegadas, coma/punto decimal, Kelvin, rangos en pulgadas y en mm, mixtas, calibres con +, formas de segmento, EAN, duplicados, niveles): **36 ✓ / 0 ✗**, corridas dos veces — sobre el módulo de desarrollo (`validador_v6.js`) y sobre las **funciones extraídas del JSX final**, con resultados idénticos.
+- **Auditoría sobre el catálogo real** (1.441 productos): **111 hallazgos en 110 productos** — 84 código-de-barras-en-referencia (41 LEXMANA, 36 sin marca, 5 CODELCA, 2 LEDVANCE) y 27 de formato reales (la coma de `RG-110-1,20-AR-65`, el guion doble de `BL-RD-IC-EC--5-B-65`, unidades pegadas `100CM`/`2A`, el segmento `AMRR`, `B/R/V`, etc.). Los **falsos positivos se iteraron hasta 0**: mixtas 1/1/2, calibres 3x8+8 y los 1.090 códigos-reflejo salieron del informe en la recalibración.
+- **Productos reales de internet** usados como casos de prueba: reflector Lexmana **SKU FL1-10W** IP65 6500K (identidad de proveedor), bombillo llama **LB307** 3W E27 **1500K**, bombillo pera **LB2065 1.5W**, tubería **Pavco Novafort S4 (160mm–400mm)** y Novafort de tramos 6 m.
+- **Sintaxis del JSX** verificada con Babel y esbuild; sin `localStorage` (persistencia en el almacén por negocio); ERP-neutral verificado (0 menciones de plataformas).
+
+## 8. Hallazgos de migración del catálogo real (no se tocan solos; insumo del plan de limpieza)
+
+- **84 productos con el código de barras en el campo de referencia** — exportables directamente desde la nueva Auditoría para ejecutar la corrección aprobada (Apéndice C de la Parte XVI) hacia adelante.
+- **40 referencias alfanuméricas tipo SKU** en marcas de Nivel 2 (`GL025NL`, `CAB53214`, serie `FC/FT…`) → candidatas a referencia INEDIT según el roster vigente (las ~189 numéricas cortas de VATIO son Nivel 3 y quedan como están).
+- **Colisiones activas de prefijo** en referencias existentes: **BL** (bombillo/bala), **TB** (tubo/tablero), **PL** (panel/portalámparas/pila), **CV** (clavija/curva). El diccionario v6 desambigua **hacia adelante** (BA/TA/PR/PI/CU); lo existente se decide en la migración.
+- **~289 productos (20%) en categorías genéricas o de material**: ELECTRÓNICA 48, HERRAMIENTAS 44, ELÉCTRICOS 39, EMT 36, PVC 33, CINTAS 23, FERRETERIA 21 + FERRETERIA 2 8, NAVIDAD 20, COPPERWELD 12, TERMOENCOGIBLE 5 → reclasificación pendiente. Llama la atención la existencia de **FERRETERIA dentro del catálogo de Eléctricos** (posible cruce entre submarcas).
+- Integridad confirmada: **0 referencias duplicadas, 0 códigos de barras duplicados, 0 referencias o categorías vacías**.
+
+## 9. Decisiones propuestas — pendientes de elevarse al estándar (gobernanza, Parte XVI)
+
+Para la próxima fase de partes, documentar con fecha: la **Ñ conservada** en la regla de caracteres (Parte V, y derogación del criterio del Registro v5); la **excepción del decimal técnico con punto** y el **Kelvin general a 2 dígitos** (Parte V); el **rango en cualquier unidad** (Parte X); **fracciones mixtas y el + de calibres** (Partes V y VII); la política explícita **"el código de barras refleja la referencia INEDIT"** como caso válido frente al error EAN-en-referencia (Partes VI y XI); las **abreviaturas nuevas** BA/MB/CV/CU/TA/PI/PR/AP/CA/MD/CT/ET/SW/PY (Parte VII); las **familias nuevas** y el anti-genéricos ampliado a material y temporada (Parte III); y las **correcciones de sinónimos + regla "un producto propio nunca es sinónimo" + términos ambiguos** (Parte XVII).
+
+## 10. Acumulado vigente (rondas v1–v5: se mantiene todo lo no derogado)
+
+Rangos = un producto (guion en nombre, barra en referencia) · modelo tras la marca · series técnicas universales · categoría clasifica, no describe · robustez JSON con reintento · importación de lista al chat con cola de pendientes · jerarquía Empresa → Submarcas/Puntos · aprendizaje independiente por negocio · valores sin unidad en la referencia · unidades normalizadas en el nombre · identidad en lenguaje simple · seguridad de enlaces · Excel estructurado + plantillas · cantidad inicial 0 · cian #07C7E7 principal. **Única derogación:** el criterio Ñ→N de los ítems 9–10 del v5 (ver §1.1). El **roadmap de partes** del Registro v5 §3 sigue vigente para la fase de partes.
+
+---
+
+*Gobernanza (Parte XVI): al integrar estos cambios al estándar (fase de partes que sigue), se documentan como normas o apéndice con fecha. El asistente queda congelado en V1 con este lote aplicado, hasta previo aviso.*

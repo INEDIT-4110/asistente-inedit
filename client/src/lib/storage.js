@@ -1,0 +1,48 @@
+/* Cliente de almacenamiento.
+   Mantiene EXACTAMENTE la interfaz de window.storage (get/set/list/delete) para
+   que App.jsx no cambie, pero habla con /api/kv sobre Postgres.
+
+   Contrato con el servidor (/api/kv):
+     GET  ?key=<k>      -> { value: <JSON ya parseado | null> }
+     GET  ?prefix=<p>   -> { keys: [<k>, ...] }
+     POST { key, value } -> guarda (value es el string JSON que envía App.jsx)
+     DELETE ?key=<k>    -> elimina
+
+   App.jsx guarda con JSON.stringify(...) y lee con JSON.parse(g.value); por eso
+   aquí get() devuelve { value: <string> } (re-serializando lo que llega del
+   servidor) y set() reenvía el string tal cual. La interfaz queda idéntica. */
+
+async function pedir(url, opts) {
+  const res = await fetch(url, { credentials: "include", ...(opts || {}) });
+  if (res.status === 401) throw new Error("Sesión expirada");
+  if (!res.ok) throw new Error("kv " + res.status);
+  return res.json();
+}
+
+export const storage = {
+  async get(key) {
+    const d = await pedir("/api/kv?key=" + encodeURIComponent(key));
+    if (!d || d.value === null || d.value === undefined) return null;
+    return { value: typeof d.value === "string" ? d.value : JSON.stringify(d.value) };
+  },
+
+  async set(key, value) {
+    // value llega ya como string JSON desde el componente.
+    await pedir("/api/kv", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, value }),
+    });
+    return { ok: true };
+  },
+
+  async list(prefix) {
+    const d = await pedir("/api/kv?prefix=" + encodeURIComponent(prefix));
+    return { keys: (d && d.keys) || [] };
+  },
+
+  async delete(key) {
+    await pedir("/api/kv?key=" + encodeURIComponent(key), { method: "DELETE" });
+    return { ok: true };
+  },
+};

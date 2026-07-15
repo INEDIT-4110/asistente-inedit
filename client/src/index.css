@@ -1,0 +1,16 @@
+/* La fuente del Sistema Maestro (IBM Plex). El @import debe ir antes de las
+   directivas de Tailwind. También lo carga App.jsx; el doble import es inocuo. */
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body,
+#root {
+  height: 100%;
+}
+body {
+  margin: 0;
+}

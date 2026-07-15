@@ -1,0 +1,25 @@
+# Config local del harness (no del proyecto)
+.claude/settings.local.json
+
+# Dependencias
+node_modules/
+
+# Build del cliente (se genera en el despliegue)
+client/dist/
+
+# Secretos — NUNCA subir al repo (van en las variables de Railway)
+.env
+.env.local
+.env.*.local
+
+# Archivos temporales del test de paridad
+._paridad_app.cjs
+._paridad_test.cjs
+
+# Logs y basura del sistema
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.log
+.DS_Store
+Thumbs.db
