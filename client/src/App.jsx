@@ -253,15 +253,37 @@ async function llamarAsistente(historial, ws, catalogo, aprendizaje, modoLote) {
     conocimientoNegocio(catalogo, aprendizaje);
   if (modoLote) systemDynamic += "\n\nMODO LOTE ACTIVO: estás procesando una lista. Construye el producto con los datos dados; minimiza preguntas: usa estado 'pregunta' SOLO si es imposible construir sin ese dato (ambigüedad real). Las dudas menores van en 'propuestas'.";
   const mode = modoLote ? "lote" : "interactivo";
-  const texto1 = await llamadaAPI(systemStatic, systemDynamic, historial, mode);
+  const texto1 = await llamadaAPI(systemStatic, systemDynamic, historial, mode, { negocio: ws.id });
   let parsed = extraerJSON(texto1);
-  if (!parsed) {
+
+  /* ESCALADO (ítems 4-5): de normal se pide esfuerzo BAJO, que es barato. Si la
+     respuesta no se pudo validar —ni JSON, o JSON incompleto—, se reintenta UNA
+     vez pidiendo al proxy que suba el esfuerzo. Así el producto difícil sí
+     recibe la potencia que necesita, sin pagarla en todos los demás. */
+  if (!respuestaSuficiente(parsed)) {
+    const queja = parsed
+      ? "Tu respuesta venía incompleta (falta 'estado', o el producto no trae nombre y referencia). Responde ÚNICAMENTE el objeto JSON del contrato de SALIDA, completo."
+      : "Tu última respuesta no fue un JSON válido. Responde ÚNICAMENTE el objeto JSON según el contrato de SALIDA, sin ningún texto adicional.";
     const reintento = [...historial, { role: "assistant", content: texto1 || "(vacío)" },
-      { role: "user", content: "Tu última respuesta no fue un JSON válido. Responde ÚNICAMENTE el objeto JSON según el contrato de SALIDA, sin ningún texto adicional." }];
-    const texto2 = await llamadaAPI(systemStatic, systemDynamic, reintento, mode);
-    parsed = extraerJSON(texto2);
+      { role: "user", content: queja }];
+    const texto2 = await llamadaAPI(systemStatic, systemDynamic, reintento, mode, { negocio: ws.id, escalar: true });
+    const parsed2 = extraerJSON(texto2);
+    // Nos quedamos con el segundo solo si mejora; si no, con lo que hubiera.
+    if (respuestaSuficiente(parsed2) || !parsed) parsed = parsed2 || parsed;
   }
   return parsed; // puede ser null: el llamador decide sin romper la conversación
+}
+
+/* ¿La respuesta sirve? No basta con que sea JSON: sin 'estado', o en estado
+   'ok' sin nombre y referencia, está incompleta y merece el reintento. */
+function respuestaSuficiente(r) {
+  if (!r || typeof r !== "object") return false;
+  if (!r.estado) return false;
+  if (r.estado === "ok") {
+    const p = r.producto;
+    if (!p || !p.nombre || !p.referencia) return false;
+  }
+  return true;
 }
 
 /* ---- Agrupación y filtro del catálogo (Familia -> Categoría -> Producto) ---- */
@@ -388,22 +410,41 @@ export default function App({ onSalir }) {
     }
     setCounts(c);
   }
-  async function registrarAprendizaje(id, prod, props) {
-    const ap = { dict: { ...aprendizaje.dict }, sin: { ...aprendizaje.sin } };
-    let cambio = false;
+  /* ÍTEM 6 — el aprendizaje ya NO se reescribe entero.
+     Antes: leer el bloque completo, sumarle una abreviatura y reescribirlo. Con
+     dos pestañas (o dos personas) guardando a la vez ganaba el último y el
+     trabajo del otro desaparecía; y dentro de un lote el estado de React no se
+     refresca, así que cada producto partía del bloque original y pisaba al
+     anterior. Ahora se envían SOLO las entradas nuevas y el servidor las combina
+     de forma atómica (/api/kv/merge).
+     Recibe `apActual` para poder encadenarlo dentro de un bucle sin depender del
+     estado de React, y devuelve el aprendizaje combinado que responde el
+     servidor (la verdad, no la copia local). */
+  async function registrarAprendizaje(id, prod, props, apActual) {
+    const base = apActual || aprendizaje;
+    const nuevoDict = {}, nuevoSin = {};
     for (const p of (props || [])) {
       const m = String(p).match(/abreviatura[^:]*:\s*([A-ZÑ0-9]{1,4})\s*=\s*([A-ZÁÉÍÓÚÑ0-9 ]{2,40})/i);
-      if (m) { const cod = m[1].toUpperCase(), pal = m[2].trim().toUpperCase(); if (pal && !ap.dict[pal]) { ap.dict[pal] = cod; cambio = true; } }
+      if (m) { const cod = m[1].toUpperCase(), pal = m[2].trim().toUpperCase(); if (pal && !base.dict[pal]) nuevoDict[pal] = cod; }
     }
     for (const s of ((prod && prod.sinonimosDetectados) || [])) {
-      if (s && s.entrada && s.canonico) { const e = String(s.entrada).toUpperCase(); if (!ap.sin[e]) { ap.sin[e] = String(s.canonico).toUpperCase(); cambio = true; } }
+      if (s && s.entrada && s.canonico) { const e = String(s.entrada).toUpperCase(); if (!base.sin[e]) nuevoSin[e] = String(s.canonico).toUpperCase(); }
     }
-    if (cambio) {
-      setAprendizaje(ap);
-      try { await storage.set("learn:" + id + ":dict", JSON.stringify(ap.dict)); } catch (e) {}
-      try { await storage.set("learn:" + id + ":sin", JSON.stringify(ap.sin)); } catch (e) {}
-    }
-    return cambio;
+    const hayDict = Object.keys(nuevoDict).length > 0;
+    const haySin = Object.keys(nuevoSin).length > 0;
+    if (!hayDict && !haySin) return { cambio: false, aprendizaje: base };
+
+    let dict = base.dict, sin = base.sin;
+    // Si el servidor no responde, se combina en local para no perder la sesión;
+    // se reintentará al guardar el siguiente producto.
+    try { if (hayDict) dict = await storage.merge("learn:" + id + ":dict", nuevoDict); }
+    catch (e) { dict = { ...base.dict, ...nuevoDict }; }
+    try { if (haySin) sin = await storage.merge("learn:" + id + ":sin", nuevoSin); }
+    catch (e) { sin = { ...base.sin, ...nuevoSin }; }
+
+    const combinado = { dict, sin };
+    setAprendizaje(combinado);
+    return { cambio: true, aprendizaje: combinado };
   }
   /* v6: gobernanza del aprendizaje — el Supervisor puede depurar lo aprendido */
   async function quitarAprendido(tipo, clave) {
@@ -467,7 +508,7 @@ export default function App({ onSalir }) {
     try {
       await storage.set("cat:" + wsId + ":prod:" + item.id, JSON.stringify(item));
       setCatalogo([item, ...catalogo]);
-      const aprendio = await registrarAprendizaje(wsId, producto, propuestas);
+      const { cambio: aprendio } = await registrarAprendizaje(wsId, producto, propuestas);
       setAviso({ tipo: "ok", texto: "Guardado en " + ws.submarca + ": " + item.nombre + " (" + item.referencia + ")." + (aprendio ? " El negocio aprendió nuevas abreviaturas/sinónimos." : "") });
       nuevaConversacion(ws);
     } catch (e) { setAviso({ tipo: "err", texto: "No pude guardar el producto." }); }
@@ -612,20 +653,35 @@ export default function App({ onSalir }) {
     if (lineas.length > LIM) { lineas = lineas.slice(0, LIM); setAviso({ tipo: "err", texto: "Se procesarán las primeras " + LIM + " líneas." }); }
     setLote((prev) => ({ ...prev, procesando: true, progreso: { done: 0, total: lineas.length }, resultados: { ok: [], pendientes: [], errores: [] } }));
     let base = [...catalogo];
+    /* El aprendizaje se encadena DENTRO del lote: sin esto, cada producto
+       partía del estado de React (que no se refresca en un bucle) y la IA nunca
+       veía las abreviaturas aprendidas en las líneas anteriores del mismo lote. */
+    let apLote = aprendizaje;
     const res = { ok: [], pendientes: [], errores: [] };
     for (let i = 0; i < lineas.length; i++) {
       const linea = lineas[i];
       try {
-        const r = await llamarAsistente([{ role: "user", content: linea }], ws, base, aprendizaje, true);
+        const r = await llamarAsistente([{ role: "user", content: linea }], ws, base, apLote, true);
         if (r && r.producto) { r.producto.nombre = limpiarNombre(r.producto.nombre); r.producto.enlace = urlSegura(r.producto.enlace); }
         if (r && r.estado === "ok" && r.producto) {
           const v = validar(r.producto, base);
           if (v.ok) {
             const avisos = advertenciasRef(r.producto);  // v6: los guardados con avisos de formato se cuentan
             const item = { ...r.producto, id: "id_" + Date.now() + "_" + i, guardadoEn: Date.now() };
-            try { await storage.set("cat:" + wsId + ":prod:" + item.id, JSON.stringify(item)); } catch (e2) {}
-            base = [item, ...base]; res.ok.push({ linea, item, avisos: avisos.length });
-            await registrarAprendizaje(wsId, r.producto, r.propuestas);
+            /* Si el guardado falla (base dormida -> 503) NO se cuenta como
+               guardado: antes se tragaba el error y la línea salía en verde sin
+               haberse escrito nunca. (Sin `continue`: eso saltaría el avance de
+               la barra de progreso al final del bucle.) */
+            let guardado = true;
+            try { await storage.set("cat:" + wsId + ":prod:" + item.id, JSON.stringify(item)); }
+            catch (e2) { guardado = false; }
+            if (!guardado) {
+              res.errores.push({ linea, motivo: "No se pudo guardar (la base no respondió). Reintenta esta línea." });
+            } else {
+              base = [item, ...base]; res.ok.push({ linea, item, avisos: avisos.length });
+              const reg = await registrarAprendizaje(wsId, r.producto, r.propuestas, apLote);
+              apLote = reg.aprendizaje; // el siguiente producto ya conoce lo aprendido
+            }
           } else res.errores.push({ linea, motivo: v.errores[0] });
         } else if (r && r.estado === "pregunta") {
           res.pendientes.push({ linea, pregunta: r.mensaje || "Necesito un dato más.", opciones: Array.isArray(r.opciones) ? r.opciones : [], resp: r });

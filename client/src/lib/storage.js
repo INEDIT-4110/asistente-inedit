@@ -36,6 +36,19 @@ export const storage = {
     return { ok: true };
   },
 
+  /* COMBINA en vez de reemplazar (ítem 6). Para el aprendizaje del negocio:
+     en vez de leer el bloque entero, sumarle algo y reescribirlo —donde gana el
+     último que guarda—, el servidor combina de forma atómica. Devuelve el
+     objeto YA combinado para refrescar el estado con la verdad del servidor. */
+  async merge(key, value) {
+    const d = await pedir("/api/kv/merge", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, value }),
+    });
+    return (d && d.value) || {};
+  },
+
   async list(prefix) {
     const d = await pedir("/api/kv?prefix=" + encodeURIComponent(prefix));
     return { keys: (d && d.keys) || [] };

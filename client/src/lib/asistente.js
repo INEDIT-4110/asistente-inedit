@@ -13,12 +13,16 @@
 
    Devuelve el mismo contrato que la antigua llamadaAPI: el texto concatenado de
    los bloques de tipo "text" de la respuesta de Anthropic. */
-export async function llamadaAPI(systemStatic, systemDynamic, messages, mode) {
+export async function llamadaAPI(systemStatic, systemDynamic, messages, mode, opciones) {
+  const { escalar = false, negocio = "" } = opciones || {};
   const res = await fetch("/api/asistente", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "include",
-    body: JSON.stringify({ systemStatic, systemDynamic, messages, mode }),
+    // 'escalar' pide al proxy subir el esfuerzo un escalón (se usa en el
+    // reintento, cuando la respuesta anterior no se pudo validar).
+    // 'negocio' solo se usa para registrar el consumo por negocio.
+    body: JSON.stringify({ systemStatic, systemDynamic, messages, mode, escalar, negocio }),
   });
   const data = await res.json();
   if (data && data.error) throw new Error(data.error.message || "API error");

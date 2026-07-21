@@ -1,8 +1,20 @@
 const { Pool } = require("pg");
 
-/* Pool de Postgres + creación del esquema. Una sola tabla clave-valor (JSONB):
-   la clave ya viene namespaced por negocio (cat:{id}:..., learn:{id}:...), así
-   que basta una tabla y NO hacen falta migraciones cuando la app evoluciona. */
+/* ============================================================================
+   Pool de Postgres + esquema, preparado para el modo SERVERLESS de Railway.
+   ----------------------------------------------------------------------------
+   El problema que resuelve: en Serverless la app y Postgres duermen. Cuando una
+   petición despierta la app, el contenedor arranca en ~1 s pero Postgres tarda
+   más ("the database system is starting up"). Si inicializamos la base al
+   arrancar y fallamos, el proceso se queda SIN base de datos para toda la vida
+   del contenedor, aunque Postgres despierte dos segundos después.
+
+   La solución: NO tocar la base al arrancar. El esquema se crea de forma
+   perezosa en la primera consulta (`ensureDB`), con reintentos y respaldo
+   exponencial, y si falla se reintenta en la siguiente petición. Una sola tabla
+   clave-valor (JSONB): la clave ya viene namespaced por negocio
+   (cat:{id}:..., learn:{id}:...), así que no hacen falta migraciones.
+   ============================================================================ */
 
 const connectionString = process.env.DATABASE_URL;
 
@@ -17,21 +29,181 @@ function decidirSSL(cs) {
   return interno ? false : { rejectUnauthorized: false };
 }
 
+/* CORRECCIÓN 3a — configuración del pool pensada para dormir y despertar:
+   pocas conexiones (Postgres de Railway tiene un tope bajo), conexiones
+   inactivas que se sueltan pronto (al dormirse el servicio se cortan igual),
+   y un tope de espera al conectar para no colgar una petición para siempre. */
 const pool = new Pool({
   connectionString,
   ssl: decidirSSL(connectionString),
+  max: 5,
+  idleTimeoutMillis: 10000,
+  connectionTimeoutMillis: 10000,
+  keepAlive: true,
 });
 
-async function initDB() {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS kv (
-      k          TEXT PRIMARY KEY,
-      v          JSONB NOT NULL,
-      updated_at TIMESTAMPTZ DEFAULT now()
-    );
-  `);
-  // Índice para list(prefix) con LIKE 'prefijo%'
-  await pool.query(`CREATE INDEX IF NOT EXISTS kv_prefix_idx ON kv (k text_pattern_ops);`);
+/* CORRECCIÓN 3b — un cliente inactivo que Postgres corta al dormirse emite un
+   'error' en el pool. SIN este manejador, Node lo trata como excepción no
+   capturada y MATA el proceso. Con él, se registra y la app sigue viva. */
+pool.on("error", (err) => {
+  console.warn("[INEDIT] Conexión inactiva de Postgres cerrada:", err.message);
+});
+
+const SQL_TABLA = `
+  CREATE TABLE IF NOT EXISTS kv (
+    k          TEXT PRIMARY KEY,
+    v          JSONB NOT NULL,
+    updated_at TIMESTAMPTZ DEFAULT now()
+  );
+`;
+const SQL_INDICE = `CREATE INDEX IF NOT EXISTS kv_prefix_idx ON kv (k text_pattern_ops);`;
+
+/* Registro de consumo real de IA. Tabla SOLO-AÑADIR: cada llamada inserta una
+   fila y nadie actualiza nada, así que no hay contención por más lotes
+   simultáneos que corran. Sirve para comprobar con números si el ajuste de
+   effort/pensamiento bajó el costo, en vez de deducirlo del saldo. */
+const SQL_USO = `
+  CREATE TABLE IF NOT EXISTS uso_ia (
+    id              BIGSERIAL PRIMARY KEY,
+    ts              TIMESTAMPTZ DEFAULT now(),
+    negocio         TEXT,
+    modo            TEXT,
+    modelo          TEXT,
+    escalado        BOOLEAN DEFAULT false,
+    entrada         INTEGER DEFAULT 0,
+    salida          INTEGER DEFAULT 0,
+    cache_lectura   INTEGER DEFAULT 0,
+    cache_escritura INTEGER DEFAULT 0
+  );
+`;
+const SQL_USO_INDICE = `CREATE INDEX IF NOT EXISTS uso_ia_negocio_ts_idx ON uso_ia (negocio, ts DESC);`;
+
+const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/* Presupuesto TOTAL de espera por petición. Sin este tope, los reintentos de
+   consultar() relanzaban la escalera entera de ensureDB y una sola petición
+   podía colgarse más de un minuto. Despertar Postgres tarda segundos, no
+   minutos: pasado el presupuesto se responde 503 y el usuario reintenta. */
+const PRESUPUESTO_MS = 15000;
+const vencido = (desde) => Date.now() - desde > PRESUPUESTO_MS;
+
+/* ¿El fallo es pasajero (la base está despertando) o es real? Solo se reintenta
+   lo pasajero; un error de SQL o de credenciales debe salir a la vista. */
+function esTransitorio(err) {
+  if (!err) return false;
+  const codigo = String(err.code || "");
+  const msg = String(err.message || "");
+  const codigosPg = ["57P03", "57P01", "57P02", "53300", "08000", "08003", "08006", "08001", "08004"];
+  const codigosRed = ["ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "ECONNRESET", "EPIPE"];
+  if (codigosPg.includes(codigo) || codigosRed.includes(codigo)) return true;
+  return /starting up|shutting down|no connection|connection terminated|terminating connection|timeout|too many clients/i.test(msg);
 }
 
-module.exports = { pool, initDB };
+/* CORRECCIÓN 1 — ensureDB con promesa compartida.
+   · Perezosa: no se toca la base hasta la primera consulta real.
+   · Compartida: varias peticiones simultáneas esperan la MISMA promesa, no
+     lanzan cada una su propio CREATE TABLE.
+   · Reintentable: si falla, se limpia la promesa para que la siguiente petición
+     vuelva a intentarlo (esto es lo que evita quedarse SIN base para siempre). */
+let promesaEsquema = null;
+
+async function crearEsquemaConReintentos(intentos = 8) {
+  const inicio = Date.now();
+  let espera = 500;
+  for (let i = 1; i <= intentos; i++) {
+    try {
+      await pool.query(SQL_TABLA);
+      await pool.query(SQL_INDICE);
+      await pool.query(SQL_USO);
+      await pool.query(SQL_USO_INDICE);
+      if (i > 1) console.log("[INEDIT] Base de datos lista (intento " + i + ").");
+      return;
+    } catch (e) {
+      // Se comprueba el presupuesto CONTANDO la espera que viene: si esperar
+      // nos pasaría del tope, se abandona ya en vez de excederlo.
+      if (i === intentos || !esTransitorio(e) || Date.now() - inicio + espera > PRESUPUESTO_MS) throw e;
+      console.log("[INEDIT] Postgres despertando (" + e.message + "). Reintento " + i + "/" + (intentos - 1) + " en " + espera + " ms.");
+      await esperar(espera);
+      espera = Math.min(espera * 2, 5000);
+    }
+  }
+}
+
+function ensureDB() {
+  if (!promesaEsquema) {
+    promesaEsquema = crearEsquemaConReintentos().catch((e) => {
+      promesaEsquema = null; // permite reintentar en la próxima petición
+      throw e;
+    });
+  }
+  return promesaEsquema;
+}
+
+/* CORRECCIÓN 2 — consultar() con reintentos: asegura el esquema y ejecuta la
+   consulta; si el fallo es pasajero (la base se durmió entre dos peticiones),
+   reintenta en vez de devolver un 500 al usuario. Es el único punto por el que
+   las rutas deben hablar con Postgres. */
+async function consultar(sql, params, intentos = 3) {
+  const inicio = Date.now();
+  let espera = 300;
+  let ultimo;
+  for (let i = 1; i <= intentos; i++) {
+    // ensureDB ya trae su propio presupuesto de espera: si falla, NO se relanza
+    // otra escalera completa (eso multiplicaba el tiempo de una sola petición).
+    await ensureDB();
+    try {
+      return await pool.query(sql, params);
+    } catch (e) {
+      // Aquí el esquema ya estaba listo: esto es una conexión caída a mitad,
+      // que se reintenta rápido.
+      ultimo = e;
+      if (i === intentos || !esTransitorio(e) || vencido(inicio)) throw e;
+      await esperar(espera);
+      espera = Math.min(espera * 2, 2000);
+    }
+  }
+  throw ultimo;
+}
+
+/* ============================================================================
+   ÍTEM 6 — COMBINAR EN VEZ DE REEMPLAZAR (el aprendizaje que se pisa)
+   ----------------------------------------------------------------------------
+   El cliente hacía: leer el bloque completo de aprendizaje -> añadirle una
+   abreviatura -> reescribir el bloque entero. Con dos pestañas (o dos personas)
+   guardando a la vez, gana el último y el trabajo del otro DESAPARECE. Ordenar
+   el bucle del navegador no lo arregla: un navegador no sabe qué está haciendo
+   el otro. Se arregla donde ambos se cruzan: la base de datos.
+
+   `fusionar` hace la combinación DENTRO de una sola sentencia de Postgres, que
+   es atómica: nadie puede colarse a mitad. Es el mismo espíritu del single
+   flight de ensureDB, llevado a los datos.
+
+   Semántica: `EXCLUDED.v || kv.v` -> se AÑADEN las claves nuevas y, si una
+   clave ya existía, GANA LA EXISTENTE. Es deliberado: quien bautizó primero una
+   abreviatura manda, y nadie puede reescribir de un plumazo lo ya aprendido.
+   ============================================================================ */
+async function fusionar(clave, objetoJson) {
+  return consultar(
+    `INSERT INTO kv (k, v, updated_at) VALUES ($1, $2::jsonb, now())
+     ON CONFLICT (k) DO UPDATE
+       SET v = EXCLUDED.v || kv.v, updated_at = now()
+     RETURNING v`,
+    [clave, objetoJson]
+  );
+}
+
+/* Registro de consumo (solo-añadir). Nunca lanza: si falla, se pierde una
+   medición, no la llamada del usuario. */
+async function registrarUso(u) {
+  try {
+    await consultar(
+      `INSERT INTO uso_ia (negocio, modo, modelo, escalado, entrada, salida, cache_lectura, cache_escritura)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [u.negocio, u.modo, u.modelo, !!u.escalado, u.entrada | 0, u.salida | 0, u.cacheLectura | 0, u.cacheEscritura | 0]
+    );
+  } catch (e) {
+    console.warn("[INEDIT] No se pudo registrar el consumo:", e.message);
+  }
+}
+
+module.exports = { pool, ensureDB, consultar, esTransitorio, fusionar, registrarUso };
