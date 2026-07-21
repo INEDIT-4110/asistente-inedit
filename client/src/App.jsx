@@ -787,9 +787,9 @@ export default function App({ onSalir }) {
   async function procesarLote() {
     const LIM = 80; // los topes reales por plan llegan en la Fase 2b
     /* Se parte de la lista unificada (texto + Excel) y se quitan las filas que
-       el pre-vuelo marcó para excluir. Si no se hizo pre-vuelo, va todo. */
+       el pre-vuelo marcó para excluir. Sin pre-vuelo no se procesa nada. */
     let filas = filasDelLote();
-    if (!filas.length) return;
+    if (!filas.length) return; // guarda: con la lista vacía el botón ya está deshabilitado
 
     /* El pre-vuelo NO puede ser opcional: quien descarga la plantilla y la sube
        sin borrar los ejemplos es justamente quien no pulsaría "Revisar". Si se
@@ -801,16 +801,24 @@ export default function App({ onSalir }) {
       const excluir = tiposExcluiblesPorDefecto(resultado);
       setLote((prev) => ({ ...prev, revision: { resultado, excluir } }));
       const nFuera = indicesAExcluir(resultado, excluir).size;
-      setAviso({ tipo: nFuera ? "err" : "ok", texto: nFuera
-        ? "Revisé la lista antes de gastar créditos: se quitarán " + nFuera + " de " + filas.length + " filas. Míralo abajo y pulsa Procesar de nuevo para continuar."
-        : "Revisé la lista: sin problemas. Pulsa Procesar de nuevo para continuar." });
+      /* En verde y con la acción DELANTE, a propósito. La revisión no es un
+         fallo: salió bien y solo falta confirmar. En rojo y con triángulo se
+         lee como "algo se rompió" y el usuario abandona en vez de pulsar otra
+         vez — que es justo lo contrario de lo que este paso busca. El rojo
+         queda para los errores de verdad. El detalle de qué se quita vive en
+         el panel de abajo, que ya lo separa de los avisos. */
+      setAviso({ tipo: "ok", texto: "Falta un paso: pulsa «Procesar con la IA» otra vez para empezar. " + (nFuera
+        ? "Antes de gastar créditos revisé la lista y se quitarán " + nFuera + " de " + filas.length + " filas: abajo ves cuáles y puedes desmarcar lo que quieras conservar."
+        : "Revisé la lista y no hay nada que quitar.") });
       return;
     }
 
     const fuera = indicesAExcluir(lote.revision.resultado, lote.revision.excluir);
     filas = filas.filter((_, i) => !fuera.has(i));
     let lineas = filas.map((f) => f.descripcion).filter(Boolean);
-    if (!lineas.length) return;
+    /* Excluirlo todo dejaba la lista vacía y el botón no hacía nada, sin decir
+       por qué. Un no-op mudo se lee como que la app se colgó. */
+    if (!lineas.length) { setAviso({ tipo: "err", texto: "No queda ninguna fila: la revisión las excluyó todas. Desmarca algún grupo abajo para procesarlas." }); return; }
     if (lineas.length > LIM) { lineas = lineas.slice(0, LIM); setAviso({ tipo: "err", texto: "Se procesarán las primeras " + LIM + " líneas." }); }
     setLote((prev) => ({ ...prev, procesando: true, progreso: { done: 0, total: lineas.length }, resultados: { ok: [], pendientes: [], errores: [] } }));
     let base = [...catalogo];
