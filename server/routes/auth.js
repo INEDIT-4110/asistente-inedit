@@ -63,8 +63,23 @@ function requireSession(req, res, next) {
   return res.status(401).json({ error: "Sesión requerida." });
 }
 
+/* ¿Puede esta sesión tocar claves con este prefijo?
+   HOY: sí — el login de Fase 1 es una contraseña de equipo, así que todos los
+   que entran son el mismo usuario y la interfaz ya les deja cambiar a cualquier
+   negocio. No hay identidad de empresa en la sesión contra la que validar, y
+   fingir una restricción aquí no protegería nada.
+   FASE 2 (cuentas por persona): esta función pasa a comprobar que el prefijo
+   pertenece a la empresa de req.session.user. Es el ÚNICO sitio que hay que
+   cambiar — por eso vive aquí, con el resto de la autorización, y no repartida
+   por las rutas. */
+function prefijoPermitido(req, prefijo) {
+  if (typeof prefijo !== "string" || !prefijo) return false;
+  // Fase 2: return prefijo.startsWith("cat:" + req.session.user.empresa) || ...
+  return true;
+}
+
 router.post("/login", login);
 router.post("/logout", logout);
 router.get("/session", session);
 
-module.exports = { router, requireSession };
+module.exports = { router, requireSession, prefijoPermitido };

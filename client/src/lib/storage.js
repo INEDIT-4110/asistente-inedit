@@ -54,6 +54,29 @@ export const storage = {
     return { keys: (d && d.keys) || [] };
   },
 
+  /* LECTURA MASIVA: claves y valores en UNA petición.
+     Sustituye al patrón list() + un get() por clave, que costaba 1.001
+     peticiones para 1.000 productos.
+     A diferencia de get(), devuelve el valor YA parseado: es un método nuevo,
+     sin contrato heredado que respetar, así que se ahorra el ida y vuelta
+     JSON.stringify/JSON.parse que get() sí necesita por compatibilidad. */
+  async listFull(prefix) {
+    const d = await pedir("/api/kv?full=1&prefix=" + encodeURIComponent(prefix));
+    return ((d && d.items) || []).map((it) => ({ clave: it.k, valor: it.v }));
+  },
+
+  /* Cuenta varios prefijos de una vez -> { prefijo: n }.
+     Antes se pedía la lista completa de claves de cada negocio solo para
+     hacer .length sobre ella. */
+  async contar(prefixes) {
+    const d = await pedir("/api/kv/count", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prefixes }),
+    });
+    return (d && d.counts) || {};
+  },
+
   async delete(key) {
     await pedir("/api/kv?key=" + encodeURIComponent(key), { method: "DELETE" });
     return { ok: true };

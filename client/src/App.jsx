@@ -390,24 +390,36 @@ export default function App({ onSalir }) {
   }
   async function guardarWorkspaces(arr) { try { await storage.set("config:workspaces", JSON.stringify(arr)); } catch (e) {} }
 
+  /* DOS peticiones, no 1.003: una para el catálogo y otra para el aprendizaje
+     (que trae `dict` y `sin` juntos, por prefijo). Antes se listaban las claves
+     y se pedía CADA producto por separado, en serie. */
   async function cargarNegocio(id) {
     try {
-      const r = await storage.list("cat:" + id + ":prod:");
-      const items = [];
-      for (const k of ((r && r.keys) || [])) { try { const g = await storage.get(k); if (g && g.value) items.push(JSON.parse(g.value)); } catch (e) {} }
+      const filas = await storage.listFull("cat:" + id + ":prod:");
+      const items = filas.map((f) => f.valor).filter(Boolean);
       items.sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0));
       setCatalogo(items);
     } catch (e) { setCatalogo([]); }
     const ap = { dict: {}, sin: {} };
-    try { const g = await storage.get("learn:" + id + ":dict"); if (g && g.value) ap.dict = JSON.parse(g.value); } catch (e) {}
-    try { const g = await storage.get("learn:" + id + ":sin"); if (g && g.value) ap.sin = JSON.parse(g.value); } catch (e) {}
+    try {
+      for (const f of await storage.listFull("learn:" + id + ":")) {
+        if (f.clave.endsWith(":dict") && f.valor) ap.dict = f.valor;
+        else if (f.clave.endsWith(":sin") && f.valor) ap.sin = f.valor;
+      }
+    } catch (e) {}
     setAprendizaje(ap);
     setAudit(null); setAuditAbierta(false); setAuditTipo(""); setBusqueda("");
   }
+  /* UNA petición con los conteos de todos los negocios, en vez de una por
+     negocio trayendo todas sus claves solo para medir su longitud. */
   async function cargarCounts() {
+    const prefijos = workspaces.map((w) => "cat:" + w.id + ":prod:");
     const c = {};
-    for (const w of workspaces) {
-      try { const r = await storage.list("cat:" + w.id + ":prod:"); c[w.id] = ((r && r.keys) || []).length; } catch (e) { c[w.id] = 0; }
+    try {
+      const counts = await storage.contar(prefijos);
+      for (const w of workspaces) c[w.id] = counts["cat:" + w.id + ":prod:"] || 0;
+    } catch (e) {
+      for (const w of workspaces) c[w.id] = 0;
     }
     setCounts(c);
   }
