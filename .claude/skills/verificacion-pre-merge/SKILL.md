@@ -33,6 +33,14 @@ El `grep` sobre `client/` y `server/` debe salir **vacío**. En el código nunca
 
 En `git status` **nunca** puede aparecer `.env`. `.env.example` sí va (es la plantilla sin valores). Ante la duda: `git ls-files | grep -x ".env"` debe salir vacío.
 
+**4 · `RULE_BASE` intacto**
+
+```bash
+git diff client/src/App.jsx | grep -E "^[+-].*(RULE_BASE|TÉRMINOS AMBIGUOS|DICCIONARIO BASE|SINÓNIMOS BASE)"
+```
+
+Debe salir **vacío**. `RULE_BASE` es el prompt del estándar y está congelado por `CLAUDE.md`, pero hay una segunda razón que se olvida: **es el prefijo cacheado** del proxy (`systemStatic`). Cambiar un solo byte invalida la caché de prompts para todos y encarece cada llamada hasta que se vuelva a llenar. Si un cambio necesita tocarlo, se dice explícitamente y se decide aparte — nunca de refilón dentro de otro trabajo.
+
 ## Si tocaste el cliente
 
 Añade `npm run build`. Que las pruebas pasen no garantiza que el bundle compile — un import roto en `App.jsx` solo se ve al construir.

@@ -6,7 +6,9 @@ import { Send, Plus, Pencil, Trash2, Check, X, ChevronDown, ChevronRight,
   ClipboardList, GraduationCap, Layers, Hash, LogOut } from "lucide-react";
 import { storage } from "./lib/storage.js";
 import { llamadaAPI } from "./lib/asistente.js";
-import { PLANES, PLAN_POR_DEFECTO, PREFIJO_PLANES, clavePlan, normalizarPlan, slugEmpresa } from "./lib/planes.js";
+import { PLANES, PLAN_POR_DEFECTO, PREFIJO_PLANES, clavePlan, normalizarPlan, slugEmpresa, puede } from "./lib/planes.js";
+import * as Plantillas from "./lib/plantillas.js";
+import { revisar, indicesAExcluir, tiposExcluiblesPorDefecto, TIPOS } from "./lib/prevuelo.js";
 
 /* ============================================================================
    SISTEMA INEDIT — Asistente de Estandarización de Productos · V1
@@ -326,6 +328,21 @@ function descargarWB(nombre, filas, header) {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
+/* Libro de VARIAS hojas. Aparte de descargarWB() a propósito: esa la usan
+   exportar(), exportarAuditoria() y descargarPlantilla(), y cambiarle la firma
+   habría tocado tres cosas que hoy funcionan. */
+function descargarLibro(nombre, hojas) {
+  const wb = XLSX.utils.book_new();
+  for (const h of hojas) {
+    const ws = h.aoa ? XLSX.utils.aoa_to_sheet(h.aoa) : XLSX.utils.json_to_sheet(h.filas, { header: h.header });
+    XLSX.utils.book_append_sheet(wb, ws, h.nombre);
+  }
+  const out = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  const url = URL.createObjectURL(new Blob([out], { type: "application/octet-stream" }));
+  const a = document.createElement("a"); a.href = url; a.download = nombre; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
 const NIVEL_TXT = { 1: "Identidad INEDIT · sin marca", 2: "Identidad INEDIT · con marca", 3: "Código del proveedor" };
 const EJEMPLOS = {
   "inedit-electricos": ["un panel redondo de incrustar de 18W luz fría", "una bala LED cuadrada de incrustar 5W negra luz fría", "toma doble Codelca de 20A negra"],
@@ -370,7 +387,7 @@ export default function App({ onSalir }) {
   const [audit, setAudit] = useState(null);               // v6: {hallazgos, fecha}
   const [auditAbierta, setAuditAbierta] = useState(false);
   const [auditTipo, setAuditTipo] = useState("");         // v6: filtro por tipo de hallazgo
-  const [lote, setLote] = useState({ abierto: false, texto: "", procesando: false, progreso: { done: 0, total: 0 }, resultados: { ok: [], pendientes: [], errores: [] } });
+  const [lote, setLote] = useState({ abierto: false, texto: "", filas: [], revision: null, procesando: false, progreso: { done: 0, total: 0 }, resultados: { ok: [], pendientes: [], errores: [] } });
   const scrollRef = useRef(null);
   const fileRef = useRef(null);
   const fileLoteRef = useRef(null);
@@ -725,11 +742,15 @@ export default function App({ onSalir }) {
   }
 
   /* ---------------- Lote con IA: lista hacia el chat ---------------- */
+  /* La plantilla con columnas de precio solo se entrega si el plan de la empresa
+     incluye la calculadora. Primer consumidor real del motor de la Fase 1b. */
   function descargarPlantillaIA() {
-    descargarWB("Plantilla_lista_IA_" + ws.submarca.replace(/\s+/g, "_") + ".xlsx",
-      [{ Descripcion: 'Tuberia Novafort S8 tramos 6 m PVC PAVCO (4" a 20")', SKU: "", CodigoBarras: "", Enlace: "" },
-       { Descripcion: "válvula de llenado universal plus Grival", SKU: "", CodigoBarras: "", Enlace: "" }],
-      ["Descripcion", "SKU", "CodigoBarras", "Enlace"]);
+    const conPrecio = puede(planDe(ws.empresaId || slugEmpresa(ws.owner)).plan, "plantilla_precio");
+    const cols = Plantillas.columnasDe(conPrecio);
+    descargarLibro("Plantilla_lista_IA_" + ws.submarca.replace(/\s+/g, "_") + ".xlsx", [
+      { nombre: Plantillas.HOJA_INSTRUCCIONES, aoa: Plantillas.instrucciones(conPrecio) },
+      { nombre: Plantillas.HOJA_LISTA, filas: Plantillas.filasListaPlantilla(conPrecio), header: cols },
+    ]);
   }
   function cargarExcelALote(e) {
     const file = e.target.files && e.target.files[0]; if (!file) return;
@@ -737,24 +758,58 @@ export default function App({ onSalir }) {
     reader.onload = (ev) => {
       try {
         const wb = XLSX.read(ev.target.result, { type: "array" });
-        const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "" });
-        const lineas = rows.map((r) => {
-          let l = String(r.Descripcion || r.descripcion || Object.values(r)[0] || "").trim();
-          if (!l) return "";
-          if (r.SKU) l += " · SKU del proveedor: " + String(r.SKU).trim();
-          if (r.CodigoBarras) l += " · código de barras: " + String(r.CodigoBarras).trim();
-          if (r.Enlace) l += " · enlace: " + String(r.Enlace).trim();
-          return l;
-        }).filter(Boolean);
-        setLote((prev) => ({ ...prev, texto: (prev.texto ? prev.texto + "\n" : "") + lineas.join("\n") }));
+        const r = Plantillas.leerLibro(wb, XLSX);
+        if (r.error) { setAviso({ tipo: "err", texto: r.error }); return; }
+        if (!r.filas.length) { setAviso({ tipo: "err", texto: "La hoja «" + r.hoja + "» no tiene ninguna fila con descripción." }); return; }
+        /* Las columnas se conservan VIVAS: clasificación para pasarla a la IA
+           como dato ya dado (Fase 2b) y precio para la calculadora (Fase 4).
+           Antes se aplanaba todo a texto y se perdían. */
+        setLote((prev) => ({ ...prev, filas: [...(prev.filas || []), ...r.filas], revision: null }));
+        setAviso({ tipo: "ok", texto: r.filas.length + " filas leídas de la hoja «" + r.hoja + "». Revísalas antes de procesar." });
       } catch (er) { setAviso({ tipo: "err", texto: "No pude leer el Excel de lista. Usa la Plantilla lista IA." }); }
     };
     reader.readAsArrayBuffer(file);
     e.target.value = "";
   }
+
+  /* Lista unificada: lo escrito a mano y lo leído del Excel, en un solo formato,
+     para que el pre-vuelo y el bucle vean lo mismo venga de donde venga. */
+  function filasDelLote() {
+    const deTexto = String(lote.texto || "").split("\n").map((l) => l.trim()).filter(Boolean).map(Plantillas.filaDesdeTexto);
+    return [...(lote.filas || []), ...deTexto];
+  }
+  function ejecutarPrevuelo() {
+    const filas = filasDelLote();
+    if (!filas.length) { setAviso({ tipo: "err", texto: "No hay nada que revisar: pega una lista o carga un Excel." }); return; }
+    const resultado = revisar(filas, { catalogo, ejemplos: Plantillas.DESCRIPCIONES_EJEMPLO });
+    setLote((prev) => ({ ...prev, revision: { resultado, excluir: tiposExcluiblesPorDefecto(resultado) } }));
+  }
   async function procesarLote() {
-    const LIM = 80;
-    let lineas = lote.texto.split("\n").map((l) => l.trim()).filter(Boolean);
+    const LIM = 80; // los topes reales por plan llegan en la Fase 2b
+    /* Se parte de la lista unificada (texto + Excel) y se quitan las filas que
+       el pre-vuelo marcó para excluir. Si no se hizo pre-vuelo, va todo. */
+    let filas = filasDelLote();
+    if (!filas.length) return;
+
+    /* El pre-vuelo NO puede ser opcional: quien descarga la plantilla y la sube
+       sin borrar los ejemplos es justamente quien no pulsaría "Revisar". Si se
+       llega aquí sin revisión, se revisa AHORA, se muestra el resultado y no se
+       procesa todavía: el usuario ve qué se va a quitar y confirma con un
+       segundo clic. Nunca se excluye nada a sus espaldas. */
+    if (!lote.revision) {
+      const resultado = revisar(filas, { catalogo, ejemplos: Plantillas.DESCRIPCIONES_EJEMPLO });
+      const excluir = tiposExcluiblesPorDefecto(resultado);
+      setLote((prev) => ({ ...prev, revision: { resultado, excluir } }));
+      const nFuera = indicesAExcluir(resultado, excluir).size;
+      setAviso({ tipo: nFuera ? "err" : "ok", texto: nFuera
+        ? "Revisé la lista antes de gastar créditos: se quitarán " + nFuera + " de " + filas.length + " filas. Míralo abajo y pulsa Procesar de nuevo para continuar."
+        : "Revisé la lista: sin problemas. Pulsa Procesar de nuevo para continuar." });
+      return;
+    }
+
+    const fuera = indicesAExcluir(lote.revision.resultado, lote.revision.excluir);
+    filas = filas.filter((_, i) => !fuera.has(i));
+    let lineas = filas.map((f) => f.descripcion).filter(Boolean);
     if (!lineas.length) return;
     if (lineas.length > LIM) { lineas = lineas.slice(0, LIM); setAviso({ tipo: "err", texto: "Se procesarán las primeras " + LIM + " líneas." }); }
     setLote((prev) => ({ ...prev, procesando: true, progreso: { done: 0, total: lineas.length }, resultados: { ok: [], pendientes: [], errores: [] } }));
@@ -917,7 +972,10 @@ export default function App({ onSalir }) {
             {lote.abierto && (
               <div style={{ borderBottom: "1px solid " + C.line, background: C.zebra }} className="px-4 py-3 in-fade">
                 <div style={{ color: C.navy }} className="text-xs font-semibold mb-1 flex items-center gap-1"><ListPlus size={13} />Importar lista al chat (una línea = un producto)</div>
-                <textarea value={lote.texto} onChange={(e) => setLote((p) => ({ ...p, texto: e.target.value }))}
+                {/* Al cambiar la lista se invalida la revisión: sus índices
+                    apuntan a las filas de ANTES, y aplicarlos tras editar
+                    excluiría filas equivocadas. */}
+                <textarea value={lote.texto} onChange={(e) => setLote((p) => ({ ...p, texto: e.target.value, revision: null }))}
                   rows={4} placeholder={'Pega aquí tu lista, por ejemplo:\nTuberia Novafort S8 tramos 6 m PVC PAVCO (4" a 20")\nválvula de llenado universal plus Grival\nun foco de 9W luz cálida'}
                   style={{ border: "1px solid " + C.line, borderRadius: 8, resize: "vertical", background: C.white, fontFamily: F.sans }}
                   className="w-full px-3 py-2 text-xs outline-none" />
@@ -925,12 +983,63 @@ export default function App({ onSalir }) {
                   <input ref={fileLoteRef} type="file" accept=".xlsx,.xls,.csv" onChange={cargarExcelALote} style={{ display: "none" }} />
                   <ToolBtn onClick={() => fileLoteRef.current && fileLoteRef.current.click()} icon={<Upload size={13} />} label="Cargar Excel de lista" />
                   <ToolBtn onClick={descargarPlantillaIA} icon={<Download size={13} />} label="Plantilla lista IA" />
-                  <button onClick={procesarLote} disabled={lote.procesando || !lote.texto.trim()}
+                  <ToolBtn onClick={ejecutarPrevuelo} icon={<ShieldCheck size={13} />} label="Revisar antes de procesar" />
+                  <button onClick={procesarLote} disabled={lote.procesando || !filasDelLote().length}
                     style={btn(C.navy, C.white)} className="px-3 py-1.5 text-xs font-semibold flex items-center gap-1 disabled:opacity-50 in-hover">
                     <PlayCircle size={14} />{lote.procesando ? "Procesando… " + lote.progreso.done + "/" + lote.progreso.total : "Procesar con la IA"}
                   </button>
-                  <span style={{ color: C.muted }} className="text-xs">Los válidos se guardan; los que necesiten un dato quedan en cola para resolver en el chat.</span>
+                  <span style={{ color: C.muted }} className="text-xs">
+                    {(lote.filas || []).length > 0 ? (lote.filas.length + " filas del Excel · ") : ""}
+                    La revisión previa no gasta créditos.
+                  </span>
                 </div>
+
+                {/* PRE-VUELO: revisión sin IA. Excluir y avisar son cosas
+                    distintas — lo que se corrige no se borra. */}
+                {lote.revision && (() => {
+                  const { resultado, excluir } = lote.revision;
+                  const excluibles = resultado.resumen.filter((r) => r.accion === "excluir");
+                  const avisos = resultado.resumen.filter((r) => r.accion === "avisar");
+                  const fuera = indicesAExcluir(resultado, excluir);
+                  const alterna = (t) => setLote((p) => ({ ...p, revision: { ...p.revision,
+                    excluir: p.revision.excluir.includes(t) ? p.revision.excluir.filter((x) => x !== t) : [...p.revision.excluir, t] } }));
+                  return (
+                    <div style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 10 }} className="mt-3 p-3 in-fade">
+                      <div style={{ color: C.navy }} className="text-xs font-semibold mb-2 flex items-center gap-1">
+                        <ShieldCheck size={13} style={{ color: C.cyanD }} />
+                        Revisión previa · {resultado.total} filas · se procesarán {resultado.total - fuera.size}
+                      </div>
+                      {!resultado.resumen.length && (
+                        <div style={{ color: C.green }} className="text-xs flex items-center gap-1"><Check size={13} />Sin problemas: la lista está lista para procesar.</div>
+                      )}
+                      {excluibles.length > 0 && (
+                        <div className="mb-2">
+                          <Lbl>Se quitan de la lista</Lbl>
+                          {excluibles.map((r) => (
+                            <label key={r.tipo} className="flex items-start gap-2 text-xs py-0.5 cursor-pointer">
+                              <input type="checkbox" checked={excluir.includes(r.tipo)} onChange={() => alterna(r.tipo)} className="mt-0.5" />
+                              <span><b>{r.filas.length}</b> · {r.titulo}<span style={{ color: C.muted }}> — {r.ejemplo}</span></span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
+                      {avisos.length > 0 && (
+                        <div>
+                          <Lbl>Avisos — se corrigen, no se borran</Lbl>
+                          {avisos.map((r) => (
+                            <div key={r.tipo} style={{ color: C.amber }} className="text-xs py-0.5 flex items-start gap-2">
+                              <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+                              <span><b>{r.filas.length}</b> · {r.titulo}<span style={{ opacity: 0.85 }}> — {r.ejemplo}</span></span>
+                            </div>
+                          ))}
+                          <div style={{ color: C.muted }} className="text-[11px] mt-1">
+                            Estas filas son productos válidos: excluirlas los perdería. Corrígelas en tu archivo o continúa asumiendo el costo.
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {lote.procesando && (
                   <div style={{ background: C.line, borderRadius: 999, height: 6 }} className="mt-2 overflow-hidden">
                     <div style={{ background: C.cyan, width: (lote.progreso.total ? (100 * lote.progreso.done / lote.progreso.total) : 0) + "%", height: 6, transition: "width .3s" }} />
