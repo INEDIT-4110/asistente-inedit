@@ -6,6 +6,7 @@ import { Send, Plus, Pencil, Trash2, Check, X, ChevronDown, ChevronRight,
   ClipboardList, GraduationCap, Layers, Hash, LogOut } from "lucide-react";
 import { storage } from "./lib/storage.js";
 import { llamadaAPI } from "./lib/asistente.js";
+import { PLANES, PLAN_POR_DEFECTO, PREFIJO_PLANES, clavePlan, normalizarPlan, slugEmpresa } from "./lib/planes.js";
 
 /* ============================================================================
    SISTEMA INEDIT — Asistente de Estandarización de Productos · V1
@@ -50,10 +51,13 @@ const F = {
   mono: "'IBM Plex Mono', ui-monospace, 'Consolas', 'SFMono-Regular', monospace",
 };
 
+/* `empresaId` es el identificador ESTABLE de la empresa (ver lib/planes.js).
+   `owner` es solo el nombre visible y se puede renombrar sin arrastrar nada:
+   el plan y la agrupación cuelgan del id, no del texto. */
 const DEFAULT_WS = [
-  { id: "inedit-electricos", owner: "INEDIT", submarca: "Eléctricos INEDIT", tipo: "Submarca",
+  { id: "inedit-electricos", empresaId: "inedit", owner: "INEDIT", submarca: "Eléctricos INEDIT", tipo: "Submarca",
     contexto: "Negocio de productos ELÉCTRICOS. El diccionario y los sinónimos base de abajo pertenecen a este negocio." },
-  { id: "inedit-ferreteria", owner: "INEDIT", submarca: "Ferretería INEDIT", tipo: "Submarca",
+  { id: "inedit-ferreteria", empresaId: "inedit", owner: "INEDIT", submarca: "Ferretería INEDIT", tipo: "Submarca",
     contexto: "Negocio de FERRETERÍA (herramientas, plomería, tubería, fijación, cerrajería, pinturas, etc.). El diccionario base de abajo es del negocio Eléctricos: sirve de guía de estilo, pero para productos de ferretería que no estén, NO fuerces códigos: propón categoría, familia y abreviaturas nuevas (pendientes de aprobación) y usa el CONOCIMIENTO APRENDIDO de este negocio." },
 ];
 
@@ -356,6 +360,7 @@ export default function App({ onSalir }) {
   const [delId, setDelId] = useState(null);
   const [confirmVaciar, setConfirmVaciar] = useState(""); // texto tecleado para confirmar el vaciado
   const [counts, setCounts] = useState({});
+  const [planes, setPlanes] = useState({}); // empresaId -> { plan, explicito }
   const [showAdd, setShowAdd] = useState(false);
   const [newOwner, setNewOwner] = useState("INEDIT");
   const [newSub, setNewSub] = useState("");
@@ -375,7 +380,7 @@ export default function App({ onSalir }) {
     onR(); window.addEventListener("resize", onR);
     return () => window.removeEventListener("resize", onR);
   }, []);
-  useEffect(() => { cargarWorkspaces(); }, []);
+  useEffect(() => { cargarWorkspaces(); cargarPlanes(); }, []);
   useEffect(() => { cargarNegocio(wsId); }, [wsId]);
   useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [chat, loading]);
   useEffect(() => { if (vista === "negocios") cargarCounts(); }, [vista, workspaces]);
@@ -384,9 +389,55 @@ export default function App({ onSalir }) {
   async function cargarWorkspaces() {
     try {
       const g = await storage.get("config:workspaces");
-      if (g && g.value) { const arr = JSON.parse(g.value); if (Array.isArray(arr) && arr.length) { setWorkspaces(arr); return; } }
+      if (g && g.value) {
+        const arr = JSON.parse(g.value);
+        if (Array.isArray(arr) && arr.length) {
+          /* MIGRACIÓN PEREZOSA a empresaId. Los negocios creados antes solo
+             tenían `owner` (texto libre), así que la empresa se identificaba por
+             su nombre: escribir "inedit" en vez de "INEDIT" creaba dos empresas
+             distintas. Aquí cada negocio recibe un id estable derivado de su
+             nombre, y se persiste UNA sola vez (idempotente: si ya lo tienen
+             todos, no se escribe nada). */
+          const faltan = arr.some((w) => !w.empresaId);
+          const migrado = faltan ? arr.map((w) => (w.empresaId ? w : { ...w, empresaId: slugEmpresa(w.owner) })) : arr;
+          setWorkspaces(migrado);
+          if (faltan) { try { await storage.set("config:workspaces", JSON.stringify(migrado)); } catch (e) {} }
+          return;
+        }
+      }
       await storage.set("config:workspaces", JSON.stringify(DEFAULT_WS));
     } catch (e) {}
+  }
+
+  /* Planes de TODAS las empresas en UNA petición, reutilizando la lectura
+     masiva de la Fase 1a. Una empresa sin entrada explícita no aparece aquí y
+     queda como Básico por fallo cerrado (se resuelve en planDe()). */
+  async function cargarPlanes() {
+    try {
+      const filas = await storage.listFull(PREFIJO_PLANES);
+      const mapa = {};
+      for (const f of filas) {
+        const empresaId = f.clave.slice(PREFIJO_PLANES.length);
+        if (empresaId && f.valor) mapa[empresaId] = { plan: normalizarPlan(f.valor.plan), explicito: true };
+      }
+      /* INEDIT es la empresa de prueba y arranca en Avanzado por ENTRADA
+         EXPLÍCITA, no por defecto — el defecto sigue siendo Básico para todos.
+         Se siembra igual que se siembra config:workspaces la primera vez. */
+      if (!mapa.inedit) {
+        const registro = { plan: "avanzado", desde: Date.now() };
+        try {
+          await storage.set(clavePlan("inedit"), JSON.stringify(registro));
+          mapa.inedit = { plan: "avanzado", explicito: true };
+        } catch (e) {}
+      }
+      setPlanes(mapa);
+    } catch (e) { setPlanes({}); }
+  }
+
+  /* Punto ÚNICO de lectura del plan de una empresa. Fallo cerrado: sin entrada
+     explícita, Básico — y se marca `explicito:false` para poder avisarlo. */
+  function planDe(empresaId) {
+    return planes[empresaId] || { plan: PLAN_POR_DEFECTO, explicito: false };
   }
   async function guardarWorkspaces(arr) { try { await storage.set("config:workspaces", JSON.stringify(arr)); } catch (e) {} }
 
@@ -576,10 +627,17 @@ export default function App({ onSalir }) {
 
   /* ---------------- Negocios (Empresa -> Submarcas/Puntos) ---------------- */
   function agregarNegocio() {
-    const sub = newSub.trim(), own = (newOwner.trim() || "INEDIT");
+    const sub = newSub.trim();
+    let own = (newOwner.trim() || "INEDIT");
     if (!sub) return;
+    /* La empresa se identifica por su slug, no por el texto escrito: si ya
+       existe una con el mismo slug se reutiliza su NOMBRE canónico, para que
+       "INEDIT" e "inedit" no acaben como dos empresas distintas en la lista. */
+    const empresaId = slugEmpresa(own);
+    const yaExiste = workspaces.find((w) => (w.empresaId || slugEmpresa(w.owner)) === empresaId);
+    if (yaExiste) own = yaExiste.owner;
     const id = (own + "-" + sub).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") + "-" + Date.now().toString().slice(-4);
-    const nuevo = { id, owner: own, submarca: sub, tipo: newTipo,
+    const nuevo = { id, empresaId, owner: own, submarca: sub, tipo: newTipo,
       contexto: newTipo + " '" + sub + "' de la empresa " + own + ". Usa el diccionario base como guía de estilo y el CONOCIMIENTO APRENDIDO de este negocio; lo que falte, propónlo (pendiente de aprobación)." };
     const arr = [...workspaces, nuevo];
     setWorkspaces(arr); guardarWorkspaces(arr);
@@ -760,8 +818,15 @@ export default function App({ onSalir }) {
   const grupos = agrupar(catFiltrado);
   const familias = agrupar(catalogo).map((g) => g.familia);
   const nCategorias = new Set(catalogo.map((p) => (p.categoria || "").toUpperCase()).filter(Boolean)).size;
+  /* Se agrupa por empresaId (identificador estable), no por el nombre escrito:
+     así "INEDIT" e "inedit" son UNA empresa. El nombre visible es el del primer
+     negocio del grupo (el canónico). */
   const empresas = {};
-  workspaces.forEach((w) => { (empresas[w.owner] = empresas[w.owner] || []).push(w); });
+  workspaces.forEach((w) => {
+    const eid = w.empresaId || slugEmpresa(w.owner);
+    (empresas[eid] = empresas[eid] || []).push(w);
+  });
+  const nombreEmpresa = (eid) => ((empresas[eid] && empresas[eid][0] && empresas[eid][0].owner) || eid);
   const btn = (bg, fg) => ({ background: bg, color: fg, borderRadius: 8, border: "none", cursor: "pointer", fontFamily: F.sans });
   const nAprend = Object.keys(aprendizaje.dict).length + Object.keys(aprendizaje.sin).length;
   const auditPorTipo = {};
@@ -800,9 +865,9 @@ export default function App({ onSalir }) {
             <select value={wsId} onChange={(e) => cambiarNegocio(e.target.value)}
               style={{ background: C.white, color: C.navy, borderRadius: 8, border: "none", maxWidth: 250, fontFamily: F.sans }}
               className="px-2 py-1.5 text-sm font-semibold outline-none">
-              {Object.keys(empresas).sort().map((own) => (
-                <optgroup key={own} label={"Empresa: " + own}>
-                  {empresas[own].map((w) => <option key={w.id} value={w.id}>{w.submarca}{w.tipo === "Punto de venta" ? " (punto)" : ""}</option>)}
+              {Object.keys(empresas).sort().map((eid) => (
+                <optgroup key={eid} label={"Empresa: " + nombreEmpresa(eid)}>
+                  {empresas[eid].map((w) => <option key={w.id} value={w.id}>{w.submarca}{w.tipo === "Punto de venta" ? " (punto)" : ""}</option>)}
                 </optgroup>
               ))}
             </select>
@@ -1247,7 +1312,7 @@ export default function App({ onSalir }) {
               <div><div style={{ color: C.muted }} className="text-xs mb-1">Empresa (dueño)</div>
                 <input value={newOwner} onChange={(e) => setNewOwner(e.target.value)} list="empresas-list"
                   style={{ border: "1px solid " + C.line, borderRadius: 6, fontFamily: F.sans }} className="px-2 py-1 text-sm outline-none" />
-                <datalist id="empresas-list">{Object.keys(empresas).map((o) => <option key={o} value={o} />)}</datalist>
+                <datalist id="empresas-list">{Object.keys(empresas).map((eid) => <option key={eid} value={nombreEmpresa(eid)} />)}</datalist>
               </div>
               <div><div style={{ color: C.muted }} className="text-xs mb-1">Nombre del negocio</div>
                 <input value={newSub} onChange={(e) => setNewSub(e.target.value)} placeholder="p. ej. Pinturas INEDIT"
@@ -1262,13 +1327,29 @@ export default function App({ onSalir }) {
           )}
 
           <div className="space-y-4">
-            {Object.keys(empresas).sort().map((own) => (
-              <div key={own} style={{ border: "1px solid " + C.line, borderRadius: 12, overflow: "hidden", background: C.white }}>
-                <div style={{ background: C.navy, color: C.white }} className="px-4 py-2 font-bold text-sm flex items-center gap-2">
-                  <Building2 size={15} style={{ color: C.cyan }} />Empresa: {own}
-                  <span className="opacity-70 font-normal" style={{ fontFamily: F.mono }}>({empresas[own].length} negocio{empresas[own].length !== 1 ? "s" : ""})</span>
+            {Object.keys(empresas).sort().map((eid) => {
+              const info = planDe(eid);
+              return (
+              <div key={eid} style={{ border: "1px solid " + C.line, borderRadius: 12, overflow: "hidden", background: C.white }}>
+                <div style={{ background: C.navy, color: C.white }} className="px-4 py-2 font-bold text-sm flex items-center gap-2 flex-wrap">
+                  <Building2 size={15} style={{ color: C.cyan }} />Empresa: {nombreEmpresa(eid)}
+                  <span className="opacity-70 font-normal" style={{ fontFamily: F.mono }}>({empresas[eid].length} negocio{empresas[eid].length !== 1 ? "s" : ""})</span>
+                  {/* PROVISIONAL — solo para verificar el motor de planes.
+                      El panel pulido (qué incluye, qué desbloquea el superior) se
+                      construye de cero en la Fase 6 con la identidad visual. */}
+                  <span style={{ background: C.cyan, color: C.navy, borderRadius: 999, fontFamily: F.mono }}
+                    className="text-[10px] px-2 py-0.5 font-bold uppercase ml-auto">
+                    Plan {PLANES[info.plan].nombre}
+                  </span>
                 </div>
-                {empresas[own].map((w) => (
+                {!info.explicito && (
+                  <div style={{ background: C.amberbg, color: C.amber, borderBottom: "1px solid " + C.amber }}
+                    className="px-4 py-2 text-xs flex items-center gap-2">
+                    <AlertTriangle size={13} className="shrink-0" />
+                    Esta empresa no tiene plan asignado; se está tratando como <b>Básico</b>.
+                  </div>
+                )}
+                {empresas[eid].map((w) => (
                   <div key={w.id} style={{ borderTop: "1px solid " + C.line }} className="px-4 py-2 flex items-center justify-between gap-3 flex-wrap in-row">
                     <div className="min-w-0">
                       <div style={{ color: C.navy }} className="text-sm font-semibold flex items-center gap-2">
@@ -1298,7 +1379,8 @@ export default function App({ onSalir }) {
                   </div>
                 ))}
               </div>
-            ))}
+              );
+            })}
           </div>
 
           {/* v6: Aprendizaje del negocio activo — gobernanza de lo aprendido */}
