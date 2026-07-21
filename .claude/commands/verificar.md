@@ -1,0 +1,31 @@
+---
+description: Las tres baterías + neutralidad ERP + .env fuera del repo. El checklist obligatorio antes de subir nada.
+allowed-tools: Bash(npm *), Bash(grep *), Bash(git *), Bash(node *)
+---
+
+# Verificar
+
+Aplica la skill `verificacion-pre-merge`. Corre esto y **lee la salida** — no basta con que el comando termine:
+
+```bash
+npm test
+grep -ri "alegra" client/ server/
+git status --short
+git ls-files | grep -x ".env"
+```
+
+## Lo que debe salir
+
+| Comprobación | Esperado |
+|---|---|
+| `test_validador.js` | 36 ✓ / 0 ✗ |
+| `test_paridad.js` | 36 ✓ / 0 ✗ |
+| `test_calculadora.js` | 32 ✓ / 0 ✗ |
+| `npm test` (código de salida) | 0 |
+| grep de neutralidad | **0 coincidencias** |
+| `.env` rastreado | **nada** (`.env.example` sí va) |
+
+Si tocaste `client/`, añade `npm run build`.
+Si tocaste `server/`, añade la prueba con la base caída: arrancar con `DATABASE_URL` a un puerto muerto y confirmar que el servidor levanta, que `/api/kv` da **503** (no 500) y que el proceso sobrevive.
+
+**Si algo falla, no se sube: se arregla.** Reporta los tres conteos exactos, no un "todo bien".

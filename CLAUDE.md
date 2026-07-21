@@ -10,11 +10,21 @@ El **Asistente INEDIT** estandariza productos (nombre oficial + referencia intel
 CLAUDE.md                 ← este archivo (raíz, en MAYÚSCULAS)
 package.json · .gitignore · .env.example · README.md
 validador_v6.js · test_validador.js        ← el estándar ejecutable (no se tocan)
+calculadora_margen.js · test_calculadora.js ← el motor de precio (no se tocan)
 client/src/App.jsx · client/src/lib/       ← la app React (storage.js · asistente.js)
 server/index.js · server/db.js · server/routes/   ← auth.js · kv.js · asistente.js
 docs/                                      ← documentación (ARRANQUE, SISTEMA_MAESTRO_V1, registros/)
+.claude/skills/ · .claude/commands/        ← herramientas del equipo (SÍ van a git)
 ```
 **Raíz = lo ejecutable · `docs/` = lo que se lee.** Los archivos nuevos siguen esa lógica: código a su carpeta, documentos a `docs/`, bitácoras a `docs/registros/`.
+
+### Las dos carpetas `.claude` — no confundirlas
+| Carpeta | Qué es | ¿Va a git? |
+|---|---|---|
+| **`.claude/`** (con punto, **dentro del repo**) | Herramientas **compartidas por el equipo**: `skills/` (guías que Code activa solo) y `commands/` (atajos `/diagnostico`, `/verificar`, `/pr-borrador`). Quien clone el repo las tiene. | **Sí.** Se versiona y se revisa como el código. *(Excepción: `.claude/settings.local.json` está en `.gitignore` — son preferencias de cada máquina.)* |
+| **`~/.claude/`** (en la carpeta de usuario) | La **memoria automática personal** de cada máquina y su configuración local. | **Nunca.** Está fuera del repo; no se sube ni se comparte. |
+
+**Criterio para crear una skill nueva** (no es libre): solo se justifica si (a) se va a repetir en casi **cada** sesión futura, y (b) ahorra más tokens extraída que escrita en prosa. Si no cumple **ambas**, va como línea en el Registro de Mejoras, no como skill. Mantener el total entre **8 y 12**; auditar cada mes y eliminar las que no se hayan disparado en 30 días.
 
 ## Reglas permanentes (NO se rompen)
 - **Español** en todo (código, comentarios, UI, documentos).
@@ -37,6 +47,9 @@ docs/                                      ← documentación (ARRANQUE, SISTEMA
 | `docs/ESPECIFICACION_CALCULADORA.md` | Decisiones de la calculadora: las 3 vías, qué hace cada función, correcciones vs el Excel, perecederos y confidencialidad. | Antes de integrar la calculadora al asistente. |
 | `docs/registros/Registro_Mejoras_Sistema_INEDIT_v6.md` | Bitácora de la v6: qué se corrigió, calibraciones, decisiones, hallazgos de migración. Aquí crecen v7, v8… | Para entender el **porqué** de una decisión, o al versionar. |
 | `docs/SISTEMA_MAESTRO_V1.md` | El estándar corporativo completo: las 19 partes (clasificación, nombre, referencia, identidad, normas). **Documento muy largo.** | **SOLO** para el detalle de una parte o regla puntual — busca la parte concreta. **No leer entero. No se necesita para el despliegue.** |
+| `.claude/skills/verificacion-pre-merge/` | Checklist obligatorio antes de subir: tres baterías, neutralidad ERP, `.env` fuera. | Code la activa solo antes de un push o un PR. |
+| `.claude/skills/clasificacion-inedit/` | Reglas de familia/categoría, sinónimos y referencia, separadas entre **estables** (aplicar directo) y **en reforma** (Partes IV, VI/VII, X — verificar contra el Sistema Maestro antes de aplicar en un caso límite). | Code la activa sola al tocar clasificación, sinónimos, reutilización antes de inventar, o `auditarCatalogo()`. |
+| `.claude/commands/` | Atajos: `/diagnostico` (estado real antes de tocar nada), `/verificar` (las tres baterías + neutralidad + `.env`), `/pr-borrador` (commit + push de `dev` + PR en borrador). | Al empezar, al terminar un bloque, y al cerrar trabajo. |
 | `docs/` (otros) · catálogo `.xlsx` | Documentación de apoyo · catálogo real (~1.441 productos). | Solo si la tarea lo pide explícitamente, o para **probar** con datos reales. |
 
 ## Despliegue (resumen; el detalle vive en el ARRANQUE)
