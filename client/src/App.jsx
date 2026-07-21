@@ -354,6 +354,7 @@ export default function App({ onSalir }) {
   const [editId, setEditId] = useState(null);
   const [editData, setEditData] = useState(null);
   const [delId, setDelId] = useState(null);
+  const [confirmVaciar, setConfirmVaciar] = useState(""); // texto tecleado para confirmar el vaciado
   const [counts, setCounts] = useState({});
   const [showAdd, setShowAdd] = useState(false);
   const [newOwner, setNewOwner] = useState("INEDIT");
@@ -527,12 +528,38 @@ export default function App({ onSalir }) {
       setEditId(null); setEditData(null); setAviso({ tipo: "ok", texto: "Producto actualizado." });
     } catch (e) { setAviso({ tipo: "err", texto: "No pude actualizar." }); }
   }
+  /* El borrado NO puede mentir: si la base no respondió, el producto sigue ahí y
+     hay que decirlo. Antes un catch mudo lo quitaba de la pantalla igualmente y
+     reaparecía al recargar. */
   async function eliminar(id) {
     try {
       await storage.delete("cat:" + wsId + ":prod:" + id);
       setCatalogo(catalogo.filter((p) => p.id !== id)); setDelId(null);
       setAviso({ tipo: "ok", texto: "Producto eliminado." });
-    } catch (e) {}
+    } catch (e) {
+      setDelId(null);
+      setAviso({ tipo: "err", texto: "No se pudo eliminar: la base no respondió. El producto sigue en el catálogo; reinténtalo en unos segundos." });
+    }
+  }
+
+  /* Vaciado del catálogo. Medida temporal hasta que la Fase 5 lo reemplace por
+     la papelera (seleccionar todo -> papelera, reversible 15 días).
+     Dos protecciones: exige teclear el nombre del negocio, y solo desaparecen de
+     la pantalla los que de verdad se borraron. */
+  async function vaciarCatalogo() {
+    const noBorrados = [];
+    let borrados = 0;
+    for (const p of catalogo) {
+      try { await storage.delete("cat:" + wsId + ":prod:" + p.id); borrados++; }
+      catch (e) { noBorrados.push(p); }
+    }
+    setCatalogo(noBorrados);
+    setDelId(null); setConfirmVaciar("");
+    if (noBorrados.length) {
+      setAviso({ tipo: "err", texto: borrados + " eliminados. " + noBorrados.length + " NO se pudieron eliminar (la base no respondió) y siguen en el catálogo; reinténtalo." });
+    } else {
+      setAviso({ tipo: "ok", texto: "Catálogo vaciado: " + borrados + " productos eliminados." });
+    }
   }
 
   /* ---------------- Negocios (Empresa -> Submarcas/Puntos) ---------------- */
@@ -579,7 +606,7 @@ export default function App({ onSalir }) {
       try {
         const wb = XLSX.read(ev.target.result, { type: "array" });
         const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "" });
-        let ok = 0; const errs = []; const nuevos = []; let base = [...catalogo];
+        const errs = []; const nuevos = []; let base = [...catalogo];
         for (let i = 0; i < rows.length; i++) {
           const r = rows[i];
           const prod = {
@@ -589,12 +616,21 @@ export default function App({ onSalir }) {
             nivel: Number(r.Nivel) || 1, codigoBarras: String(r.CodigoBarras || "").trim(), enlace: urlSegura(r.Enlace), atributos: {},
           };
           const v = validar(prod, base);
-          if (v.ok) { const item = { ...prod, id: "id_" + Date.now() + "_" + i, guardadoEn: Date.now() }; nuevos.push(item); base.push(item); ok++; }
+          if (v.ok) { const item = { ...prod, id: "id_" + Date.now() + "_" + i, guardadoEn: Date.now() }; nuevos.push(item); base.push(item); }
           else errs.push("Fila " + (i + 2) + ": " + v.errores[0]);
         }
-        for (const it of nuevos) { try { await storage.set("cat:" + wsId + ":prod:" + it.id, JSON.stringify(it)); } catch (e2) {} }
-        setCatalogo(base.sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0)));
-        setAviso({ tipo: errs.length ? "err" : "ok", texto: ok + " productos importados." + (errs.length ? " " + errs.length + " con errores: " + errs.slice(0, 3).join(" · ") : "") });
+        /* Solo entran al catálogo los que de verdad se guardaron: antes un catch
+           mudo los daba por importados aunque la base no hubiera respondido. */
+        const guardados = [], fallos = [];
+        for (const it of nuevos) {
+          try { await storage.set("cat:" + wsId + ":prod:" + it.id, JSON.stringify(it)); guardados.push(it); }
+          catch (e2) { fallos.push(it); }
+        }
+        setCatalogo([...catalogo, ...guardados].sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0)));
+        let txt = guardados.length + " productos importados.";
+        if (fallos.length) txt += " " + fallos.length + " NO se guardaron (la base no respondió): vuelve a importarlos.";
+        if (errs.length) txt += " " + errs.length + " con errores: " + errs.slice(0, 3).join(" · ");
+        setAviso({ tipo: (fallos.length || errs.length) ? "err" : "ok", texto: txt });
       } catch (er) { setAviso({ tipo: "err", texto: "No pude leer el archivo. Usa la plantilla estructurada." }); }
     };
     reader.readAsArrayBuffer(file);
@@ -992,7 +1028,7 @@ export default function App({ onSalir }) {
                 style={{ background: C.navy, color: C.white, border: "none", borderRadius: 8, cursor: "pointer", fontFamily: F.sans }}
                 className="text-xs px-3 py-1.5 font-semibold flex items-center gap-1 in-hover"><ShieldCheck size={14} style={{ color: C.cyan }} />Auditar catálogo</button>
               {catalogo.length > 0 && (
-                <button onClick={() => setDelId("__all__")}
+                <button onClick={() => { setConfirmVaciar(""); setDelId("__all__"); }}
                   style={{ color: C.red, border: "1px solid " + C.red, borderRadius: 8, background: "none", cursor: "pointer" }}
                   className="text-xs px-2 py-1.5 in-hover">Vaciar</button>
               )}
@@ -1059,14 +1095,34 @@ export default function App({ onSalir }) {
             </div>
           )}
 
-          {delId === "__all__" && (
-            <div style={{ background: C.redbg, color: C.red, border: "1px solid " + C.red, borderRadius: 8 }} className="px-3 py-2 text-sm mb-3 flex items-center gap-3 flex-wrap">
-              ¿Vaciar todo el catálogo de {ws.submarca}?
-              <button onClick={async () => { for (const p of catalogo) { try { await storage.delete("cat:" + wsId + ":prod:" + p.id); } catch (e) {} } setCatalogo([]); setDelId(null); }}
-                style={btn(C.red, C.white)} className="px-2 py-1 text-xs font-semibold in-hover">Sí, vaciar</button>
-              <button onClick={() => setDelId(null)} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }} className="text-xs">Cancelar</button>
-            </div>
-          )}
+          {delId === "__all__" && (() => {
+            const coincide = confirmVaciar.trim().toUpperCase() === ws.submarca.trim().toUpperCase();
+            return (
+              <div style={{ background: C.redbg, color: C.red, border: "1px solid " + C.red, borderRadius: 10 }} className="px-4 py-3 text-sm mb-3 in-fade">
+                <div className="font-semibold flex items-center gap-2 mb-1">
+                  <AlertTriangle size={16} />Vas a eliminar {catalogo.length} producto{catalogo.length !== 1 ? "s" : ""} de {ws.submarca}
+                </div>
+                <p className="mb-2" style={{ color: C.text }}>
+                  Esta acción <b>no se puede deshacer</b>. Para confirmar, escribe el nombre del negocio:
+                  <b style={{ fontFamily: F.mono }}> {ws.submarca}</b>
+                </p>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <input value={confirmVaciar} onChange={(e) => setConfirmVaciar(e.target.value)}
+                    placeholder={ws.submarca} autoComplete="off"
+                    style={{ border: "1px solid " + C.red, borderRadius: 8, background: C.white, color: C.text, fontFamily: F.sans, minWidth: 220 }}
+                    className="px-3 py-1.5 text-sm outline-none" />
+                  <button onClick={vaciarCatalogo} disabled={!coincide}
+                    style={{ ...btn(coincide ? C.red : C.line, C.white), cursor: coincide ? "pointer" : "not-allowed" }}
+                    className="px-3 py-1.5 text-xs font-semibold in-hover disabled:opacity-60">
+                    Eliminar definitivamente
+                  </button>
+                  <button onClick={() => { setDelId(null); setConfirmVaciar(""); }}
+                    style={{ background: "none", border: "1px solid " + C.line, borderRadius: 8, color: C.muted, cursor: "pointer" }}
+                    className="px-3 py-1.5 text-xs">Cancelar</button>
+                </div>
+              </div>
+            );
+          })()}
 
           {catalogo.length === 0 ? (
             <div className="py-12 text-center flex flex-col items-center gap-3" style={{ color: C.muted }}>
