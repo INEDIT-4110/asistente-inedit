@@ -6,6 +6,7 @@ import { Send, Plus, Pencil, Trash2, Check, X, ChevronDown, ChevronRight,
   ClipboardList, GraduationCap, Layers, Hash, LogOut } from "lucide-react";
 import { storage, usoDeHoy, reserva } from "./lib/storage.js";
 import * as Lote from "./lib/lote.js";
+import { claveProducto, PREFIJO_PRODUCTOS, guardarProducto } from "./lib/producto.js";
 import { llamadaAPI } from "./lib/asistente.js";
 import { PLANES, PLAN_POR_DEFECTO, PREFIJO_PLANES, clavePlan, normalizarPlan, slugEmpresa, puede, limite } from "./lib/planes.js";
 import * as Plantillas from "./lib/plantillas.js";
@@ -481,7 +482,7 @@ export default function App({ onSalir }) {
      y se pedía CADA producto por separado, en serie. */
   async function cargarNegocio(id) {
     try {
-      const filas = await storage.listFull("cat:" + id + ":prod:");
+      const filas = await storage.listFull(PREFIJO_PRODUCTOS(id));
       const items = filas.map((f) => f.valor).filter(Boolean);
       items.sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0));
       setCatalogo(items);
@@ -507,11 +508,11 @@ export default function App({ onSalir }) {
   /* UNA petición con los conteos de todos los negocios, en vez de una por
      negocio trayendo todas sus claves solo para medir su longitud. */
   async function cargarCounts() {
-    const prefijos = workspaces.map((w) => "cat:" + w.id + ":prod:");
+    const prefijos = workspaces.map((w) => PREFIJO_PRODUCTOS(w.id));
     const c = {};
     try {
       const counts = await storage.contar(prefijos);
-      for (const w of workspaces) c[w.id] = counts["cat:" + w.id + ":prod:"] || 0;
+      for (const w of workspaces) c[w.id] = counts[PREFIJO_PRODUCTOS(w.id)] || 0;
     } catch (e) {
       for (const w of workspaces) c[w.id] = 0;
     }
@@ -545,19 +546,25 @@ export default function App({ onSalir }) {
     }
     const hayDict = Object.keys(nuevoDict).length > 0;
     const haySin = Object.keys(nuevoSin).length > 0;
-    if (!hayDict && !haySin) return { cambio: false, aprendizaje: base };
+    if (!hayDict && !haySin) return { cambio: false, persistido: true, aprendizaje: base };
 
     let dict = base.dict, sin = base.sin;
-    // Si el servidor no responde, se combina en local para no perder la sesión;
-    // se reintentará al guardar el siguiente producto.
+    /* Si el servidor no responde, se combina en local para no perder la sesión;
+       se reintentará al guardar el siguiente producto.
+       PERO se distingue si quedó GUARDADO o solo en memoria: antes se devolvía
+       `cambio: true` en ambos casos y el chat anunciaba «el negocio aprendió»
+       aunque la escritura hubiera fallado. Si la base no vuelve, eso se pierde
+       sin que nadie lo sepa — y afirmar algo más fuerte de lo que ocurrió es el
+       mismo problema que un número de cuota que nadie midió. */
+    let persistido = true;
     try { if (hayDict) dict = await storage.merge("learn:" + id + ":dict", nuevoDict); }
-    catch (e) { dict = { ...base.dict, ...nuevoDict }; }
+    catch (e) { dict = { ...base.dict, ...nuevoDict }; persistido = false; }
     try { if (haySin) sin = await storage.merge("learn:" + id + ":sin", nuevoSin); }
-    catch (e) { sin = { ...base.sin, ...nuevoSin }; }
+    catch (e) { sin = { ...base.sin, ...nuevoSin }; persistido = false; }
 
     const combinado = { dict, sin };
     setAprendizaje(combinado);
-    return { cambio: true, aprendizaje: combinado };
+    return { cambio: true, persistido, aprendizaje: combinado };
   }
   /* v6: gobernanza del aprendizaje — el Supervisor puede depurar lo aprendido */
   async function quitarAprendido(tipo, clave) {
@@ -615,16 +622,33 @@ export default function App({ onSalir }) {
     setLoading(false);
   }
 
+  /* Las dos operaciones que la pieza compartida necesita del mundo exterior.
+     Van aquí, en un solo sitio, para que las tres puertas inyecten lo mismo. */
+  const escribirProducto = (clave, textoJson) => storage.set(clave, textoJson);
+  const aprenderDe = (apActual) => (item, props) => registrarAprendizaje(wsId, item, props, apActual);
+
   async function confirmar() {
     if (!producto || !validacion || !validacion.ok) return;
-    const item = { ...producto, id: "id_" + Date.now(), guardadoEn: Date.now() };
-    try {
-      await storage.set("cat:" + wsId + ":prod:" + item.id, JSON.stringify(item));
-      setCatalogo([item, ...catalogo]);
-      const { cambio: aprendio } = await registrarAprendizaje(wsId, producto, propuestas);
-      setAviso({ tipo: "ok", texto: "Guardado en " + ws.submarca + ": " + item.nombre + " (" + item.referencia + ")." + (aprendio ? " El negocio aprendió nuevas abreviaturas/sinónimos." : "") });
-      nuevaConversacion(ws);
-    } catch (e) { setAviso({ tipo: "err", texto: "No pude guardar el producto." }); }
+    /* ANTES: la escritura y el aprendizaje compartían un mismo `try`. Si el
+       aprendizaje lanzaba, el banner decía «No pude guardar el producto» aunque
+       el producto YA estaba escrito y ya aparecía en el catálogo; además
+       `nuevaConversacion` no llegaba a ejecutarse, la ficha seguía en pantalla
+       con su botón, y el usuario volvía a confirmar — creando un DUPLICADO,
+       porque `validacion` se calculó contra el catálogo viejo y la referencia
+       repetida ya no se comprobaba. Un fallo del aprendizaje acababa en un
+       producto duplicado. Ahora escribir y aprender no comparten destino. */
+    const r = await guardarProducto({
+      wsId, producto, propuestas,
+      escribir: escribirProducto, aprender: aprenderDe(), avisosDe: advertenciasRef,
+    });
+    if (!r.guardado) { setAviso({ tipo: "err", texto: r.motivo }); return; }
+    setCatalogo([r.item, ...catalogo]);
+    setAviso({ tipo: "ok", texto: "Guardado en " + ws.submarca + ": " + r.item.nombre + " (" + r.item.referencia + ")."
+      + (r.aprendio ? (r.aprendizajeGuardado
+          ? " El negocio aprendió nuevas abreviaturas/sinónimos."
+          : " Aprendió abreviaturas nuevas, pero NO se pudieron guardar (la base no respondió): valen para esta sesión y se reintentará con el próximo producto.") : "")
+      + (r.avisos ? " Tiene " + r.avisos + " aviso(s) de formato en la referencia: revísalos con la Auditoría." : "") });
+    nuevaConversacion(ws);
   }
   function descartar() { setProducto(null); setValidacion(null); setPropuestas([]); }
 
@@ -635,7 +659,9 @@ export default function App({ onSalir }) {
     if (!v.ok) { setAviso({ tipo: "err", texto: "No se puede guardar: " + v.errores[0] }); return; }
     const item = { ...editData, enlace: urlSegura(editData.enlace), nombre: limpiarNombre(editData.nombre) };
     try {
-      await storage.set("cat:" + wsId + ":prod:" + item.id, JSON.stringify(item));
+      // Solo se comparte cómo se deletrea la clave; la escritura, el manejo de
+      // errores y el mensaje siguen siendo de esta puerta.
+      await storage.set(claveProducto(wsId, item.id), JSON.stringify(item));
       setCatalogo(catalogo.map((p) => (p.id === item.id ? item : p)));
       setEditId(null); setEditData(null); setAviso({ tipo: "ok", texto: "Producto actualizado." });
     } catch (e) { setAviso({ tipo: "err", texto: "No pude actualizar." }); }
@@ -645,7 +671,7 @@ export default function App({ onSalir }) {
      reaparecía al recargar. */
   async function eliminar(id) {
     try {
-      await storage.delete("cat:" + wsId + ":prod:" + id);
+      await storage.delete(claveProducto(wsId, id));
       setCatalogo(catalogo.filter((p) => p.id !== id)); setDelId(null);
       setAviso({ tipo: "ok", texto: "Producto eliminado." });
     } catch (e) {
@@ -662,7 +688,7 @@ export default function App({ onSalir }) {
     const noBorrados = [];
     let borrados = 0;
     for (const p of catalogo) {
-      try { await storage.delete("cat:" + wsId + ":prod:" + p.id); borrados++; }
+      try { await storage.delete(claveProducto(wsId, p.id)); borrados++; }
       catch (e) { noBorrados.push(p); }
     }
     setCatalogo(noBorrados);
@@ -722,10 +748,18 @@ export default function App({ onSalir }) {
     const file = e.target.files && e.target.files[0]; if (!file) return;
     const reader = new FileReader();
     reader.onload = async (ev) => {
+      /* El `try` cubre SOLO la lectura del archivo, que es lo único que su
+         mensaje sabe explicar. Antes envolvía también las escrituras y lo
+         posterior a ellas: si algo fallaba después de guardar N productos, el
+         usuario leía «No pude leer el archivo» con N productos ya en la base.
+         Misma familia que el bug del chat — un fallo posterior desmintiendo una
+         escritura que sí ocurrió. */
+      const errs = []; const listos = []; let base = [...catalogo];
       try {
         const wb = XLSX.read(ev.target.result, { type: "array" });
-        const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "" });
-        const errs = []; const nuevos = []; let base = [...catalogo];
+        const eleccion = Plantillas.elegirHoja(wb, XLSX);
+        if (eleccion.error) { setAviso({ tipo: "err", texto: eleccion.error }); return; }
+        const rows = XLSX.utils.sheet_to_json(wb.Sheets[eleccion.hoja], { defval: "" });
         for (let i = 0; i < rows.length; i++) {
           const r = rows[i];
           const prod = {
@@ -735,22 +769,35 @@ export default function App({ onSalir }) {
             nivel: Number(r.Nivel) || 1, codigoBarras: String(r.CodigoBarras || "").trim(), enlace: urlSegura(r.Enlace), atributos: {},
           };
           const v = validar(prod, base);
-          if (v.ok) { const item = { ...prod, id: "id_" + Date.now() + "_" + i, guardadoEn: Date.now() }; nuevos.push(item); base.push(item); }
+          // Se encadena en `base` para que la fila 20 no repita la referencia
+          // de la fila 3 del mismo archivo.
+          if (v.ok) { listos.push({ prod, i }); base.push({ ...prod, id: "pendiente_" + i }); }
           else errs.push("Fila " + (i + 2) + ": " + v.errores[0]);
         }
-        /* Solo entran al catálogo los que de verdad se guardaron: antes un catch
-           mudo los daba por importados aunque la base no hubiera respondido. */
-        const guardados = [], fallos = [];
-        for (const it of nuevos) {
-          try { await storage.set("cat:" + wsId + ":prod:" + it.id, JSON.stringify(it)); guardados.push(it); }
-          catch (e2) { fallos.push(it); }
-        }
-        setCatalogo([...catalogo, ...guardados].sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0)));
-        let txt = guardados.length + " productos importados.";
-        if (fallos.length) txt += " " + fallos.length + " NO se guardaron (la base no respondió): vuelve a importarlos.";
-        if (errs.length) txt += " " + errs.length + " con errores: " + errs.slice(0, 3).join(" · ");
-        setAviso({ tipo: (fallos.length || errs.length) ? "err" : "ok", texto: txt });
-      } catch (er) { setAviso({ tipo: "err", texto: "No pude leer el archivo. Usa la plantilla estructurada." }); }
+      } catch (er) {
+        setAviso({ tipo: "err", texto: "No pude leer el archivo. Usa la plantilla estructurada." });
+        return;
+      }
+
+      /* Fuera del try de lectura: aquí ya no hay nada que "leer" que pueda
+         fallar, y los fallos de escritura tienen su propio mensaje. */
+      const guardados = [], fallos = [];
+      for (const { prod, i } of listos) {
+        const g = await guardarProducto({
+          wsId, producto: prod, sufijo: i,
+          escribir: escribirProducto, avisosDe: advertenciasRef,
+          /* Sin `aprender`: una fila de hoja de cálculo no trae propuestas de la
+             IA ni sinónimos detectados, así que no hay NADA que aprender de
+             ella. Llamar al aprendizaje aquí sería un no-op disfrazado de
+             mejora. La importación no aprende por su naturaleza, no por olvido. */
+        });
+        if (g.guardado) guardados.push(g.item); else fallos.push(prod);
+      }
+      setCatalogo([...catalogo, ...guardados].sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0)));
+      let txt = guardados.length + " productos importados.";
+      if (fallos.length) txt += " " + fallos.length + " NO se guardaron (la base no respondió): vuelve a importarlos.";
+      if (errs.length) txt += " " + errs.length + " con errores: " + errs.slice(0, 3).join(" · ");
+      setAviso({ tipo: (fallos.length || errs.length) ? "err" : "ok", texto: txt });
     };
     reader.readAsArrayBuffer(file);
     e.target.value = "";
@@ -985,40 +1032,31 @@ export default function App({ onSalir }) {
         if (r && r.estado === "ok" && r.producto) {
           const v = validar(r.producto, base);
           if (v.ok) {
-            const avisos = advertenciasRef(r.producto);  // v6: los guardados con avisos de formato se cuentan
-            const item = { ...r.producto, id: "id_" + Date.now() + "_" + i, guardadoEn: Date.now() };
-            /* Si el guardado falla (base dormida -> 503) NO se cuenta como
-               guardado: antes se tragaba el error y la línea salía en verde sin
-               haberse escrito nunca. (Sin `continue`: eso saltaría el avance de
-               la barra de progreso al final del bucle.) */
-            let guardado = true;
-            try { await storage.set("cat:" + wsId + ":prod:" + item.id, JSON.stringify(item)); }
-            catch (e2) { guardado = false; }
-            if (!guardado) {
-              const motivo = "No se pudo guardar (la base no respondió). Reintenta esta línea.";
-              res.errores.push({ linea, motivo }); estado.errores.push({ i, linea, motivo });
-              seguidos++; ultimoMotivo = motivo;
+            /* Misma pieza que usan el chat y la importación: escribir y aprender
+               en zonas separadas, y `guardado` refleja SOLO la escritura. Si la
+               base no respondió, la línea no se cuenta como guardada — antes se
+               tragaba el error y salía en verde sin haberse escrito nunca. */
+            const g = await guardarProducto({
+              wsId, producto: r.producto, propuestas: r.propuestas, sufijo: i,
+              escribir: escribirProducto, avisosDe: advertenciasRef,
+              aprender: async (item, props) => {
+                const reg = await registrarAprendizaje(wsId, item, props, apLote);
+                apLote = reg.aprendizaje; // el siguiente producto ya conoce lo aprendido
+                return reg;
+              },
+            });
+            if (!g.guardado) {
+              res.errores.push({ linea, motivo: g.motivo }); estado.errores.push({ i, linea, motivo: g.motivo });
+              seguidos++; ultimoMotivo = g.motivo;
             } else {
-              base = [item, ...base]; res.ok.push({ linea, item, avisos: avisos.length });
+              base = [g.item, ...base]; res.ok.push({ linea, item: g.item, avisos: g.avisos });
               /* LA MARCA DE «HECHA» VA AQUÍ: en el mismo punto donde el producto
                  se escribió, NUNCA después de sus efectos secundarios. Si luego
                  falla el aprendizaje, el progreso o el latido, la línea sigue
                  hecha y retomar no la reprocesa ni la vuelve a cobrar. */
               estado.hechas.push(i);
-              estado.guardados.push({ i, linea, nombre: item.nombre, referencia: item.referencia, avisos: avisos.length });
+              estado.guardados.push({ i, linea, nombre: g.item.nombre, referencia: g.item.referencia, avisos: g.avisos });
               seguidos = 0;
-              /* El aprendizaje va DESPUÉS de contar el producto como guardado,
-                 y por eso su fallo no puede tumbar la línea: el producto ya
-                 está escrito. Sin este try, cualquier excepción aquí caía en el
-                 catch de abajo y la MISMA línea aparecía a la vez en «✓
-                 guardados» y en «✕ error» — un resumen que se contradice a sí
-                 mismo. Aprender es secundario; guardar ya ocurrió. */
-              try {
-                const reg = await registrarAprendizaje(wsId, r.producto, r.propuestas, apLote);
-                apLote = reg.aprendizaje; // el siguiente producto ya conoce lo aprendido
-              } catch (e3) {
-                console.warn("[INEDIT] No se pudo registrar el aprendizaje de esta línea:", e3 && e3.message);
-              }
             }
           } else {
             res.errores.push({ linea, motivo: v.errores[0] }); estado.errores.push({ i, linea, motivo: v.errores[0] });
