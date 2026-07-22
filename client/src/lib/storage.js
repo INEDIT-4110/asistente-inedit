@@ -83,6 +83,30 @@ export const storage = {
   },
 };
 
+/* ----------------------------------------------------------------------------
+   RESERVA DEL LOTE. Ganar y perder se distinguen por CÓDIGO DE ESTADO (200 vs
+   409), no por un campo del cuerpo: perder no es un error de red, es una
+   respuesta legítima con significado propio, y confundir ambas cosas haría que
+   un fallo de conexión pareciera "lo tiene otro".
+---------------------------------------------------------------------------- */
+async function pedirReserva(ruta, cuerpo) {
+  const res = await fetch("/api/kv/" + ruta, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(cuerpo),
+  });
+  if (res.status === 409) return { ok: false, ...(await res.json().catch(() => ({}))) };
+  if (!res.ok) throw new Error("reserva " + res.status);  // 503/500: NO se concede nada
+  return { ok: true, ...(await res.json().catch(() => ({}))) };
+}
+
+export const reserva = {
+  reclamar: (key, duenio, ttlMs) => pedirReserva("reclamar", { key, duenio, ttlMs }),
+  renovar: (key, duenio, ttlMs) => pedirReserva("renovar", { key, duenio, ttlMs }),
+  liberar: (key, duenio) => pedirReserva("liberar", { key, duenio }),
+};
+
 /* Consumo de IA de hoy para una empresa -> { ok, plan, techo, usadas, restantes }
    o { ok:false, motivo } si el servidor no pudo medirlo.
 

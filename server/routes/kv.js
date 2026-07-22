@@ -1,5 +1,5 @@
 const express = require("express");
-const { consultar, esTransitorio, fusionar } = require("../db");
+const { consultar, esTransitorio, fusionar, reclamar, renovar, liberar } = require("../db");
 const { prefijoPermitido } = require("./auth");
 
 const router = express.Router();
@@ -140,6 +140,89 @@ router.post("/count", async (req, res) => {
   } catch (e) {
     if (esTransitorio(e)) return res.status(503).json({ error: "La base de datos está despertando. Reintenta en unos segundos." });
     return res.status(500).json({ error: "No se pudo contar." });
+  }
+});
+
+/* ============================================================================
+   RECLAMO DEL LOTE (Fase 2b-resistencia)
+   ----------------------------------------------------------------------------
+   El resultado se distingue por CÓDIGO DE ESTADO, no por un campo dentro de un
+   200: ganar es 200, perder es 409. Así "¿quién se quedó el lote?" se responde
+   contando códigos y no interpretando cuerpos — que es lo que hace que la
+   prueba de concurrencia sea inequívoca en vez de una lectura de buena fe.
+
+   ⚠ AQUÍ SE FALLA CERRADO, al revés que en el techo diario. Si la base no
+   responde se devuelve 503 y NADIE obtiene el reclamo. Conceder un reclamo que
+   no se pudo escribir es justo lo que permitiría que dos pestañas se creyeran
+   dueñas del mismo lote. El techo protege dinero y puede permitirse un
+   sobrepaso; esto protege integridad y no puede. Ver el comentario largo de
+   `reclamar()` en db.js antes de tocar cualquiera de los dos.
+   ============================================================================ */
+const TTL_MIN_MS = 5000;
+const TTL_MAX_MS = 300000;
+
+function ttlValido(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return null;
+  // Se acota por arriba a propósito: un cliente que pidiera un TTL de un año
+  // dejaría el lote bloqueado hasta entonces si su pestaña muriera.
+  return Math.min(TTL_MAX_MS, Math.max(TTL_MIN_MS, Math.round(n)));
+}
+
+function datosDelReclamo(valor) {
+  const expira = valor && Number(valor.expira);
+  return {
+    duenio: (valor && valor.duenio) || null,
+    expira: Number.isFinite(expira) ? expira : null,
+    segundosRestantes: Number.isFinite(expira) ? Math.max(0, Math.ceil((expira - Date.now()) / 1000)) : null,
+  };
+}
+
+// POST /api/kv/reclamar  { key, duenio, ttlMs }  -> 200 (ganado) | 409 (de otro)
+router.post("/reclamar", async (req, res) => {
+  try {
+    const { key, duenio, ttlMs } = req.body || {};
+    if (typeof key !== "string" || !key) return res.status(400).json({ error: "Falta 'key'." });
+    if (typeof duenio !== "string" || !duenio) return res.status(400).json({ error: "Falta 'duenio'." });
+    const ttl = ttlValido(ttlMs);
+    if (ttl === null) return res.status(400).json({ error: "'ttlMs' debe ser un número." });
+    const r = await reclamar(key, duenio, ttl);
+    if (r.ganado) return res.json({ ganado: true, ...datosDelReclamo(r.valor) });
+    return res.status(409).json({ ganado: false, ...datosDelReclamo(r.valor) });
+  } catch (e) {
+    if (esTransitorio(e)) return res.status(503).json({ error: "La base de datos está despertando. No se pudo reservar el lote; reintenta en unos segundos." });
+    return res.status(500).json({ error: "No se pudo reservar el lote." });
+  }
+});
+
+// POST /api/kv/renovar  { key, duenio, ttlMs }  -> 200 | 409 (ya no es tuyo)
+router.post("/renovar", async (req, res) => {
+  try {
+    const { key, duenio, ttlMs } = req.body || {};
+    if (typeof key !== "string" || !key) return res.status(400).json({ error: "Falta 'key'." });
+    if (typeof duenio !== "string" || !duenio) return res.status(400).json({ error: "Falta 'duenio'." });
+    const ttl = ttlValido(ttlMs);
+    if (ttl === null) return res.status(400).json({ error: "'ttlMs' debe ser un número." });
+    const r = await renovar(key, duenio, ttl);
+    if (r.renovado) return res.json({ renovado: true, ...datosDelReclamo(r.valor) });
+    return res.status(409).json({ renovado: false });
+  } catch (e) {
+    if (esTransitorio(e)) return res.status(503).json({ error: "No se pudo renovar la reserva." });
+    return res.status(500).json({ error: "No se pudo renovar la reserva." });
+  }
+});
+
+// POST /api/kv/liberar  { key, duenio }
+router.post("/liberar", async (req, res) => {
+  try {
+    const { key, duenio } = req.body || {};
+    if (typeof key !== "string" || !key) return res.status(400).json({ error: "Falta 'key'." });
+    if (typeof duenio !== "string" || !duenio) return res.status(400).json({ error: "Falta 'duenio'." });
+    const r = await liberar(key, duenio);
+    return res.json({ liberado: r.liberado });
+  } catch (e) {
+    if (esTransitorio(e)) return res.status(503).json({ error: "No se pudo liberar la reserva." });
+    return res.status(500).json({ error: "No se pudo liberar la reserva." });
   }
 });
 

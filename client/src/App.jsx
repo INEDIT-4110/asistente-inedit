@@ -4,7 +4,8 @@ import { Send, Plus, Pencil, Trash2, Check, X, ChevronDown, ChevronRight,
   MessageSquare, Package, Building2, Upload, Download, Link2, AlertTriangle,
   ListPlus, Brain, Store, PlayCircle, RotateCcw, Search, ShieldCheck,
   ClipboardList, GraduationCap, Layers, Hash, LogOut } from "lucide-react";
-import { storage, usoDeHoy } from "./lib/storage.js";
+import { storage, usoDeHoy, reserva } from "./lib/storage.js";
+import * as Lote from "./lib/lote.js";
 import { llamadaAPI } from "./lib/asistente.js";
 import { PLANES, PLAN_POR_DEFECTO, PREFIJO_PLANES, clavePlan, normalizarPlan, slugEmpresa, puede, limite } from "./lib/planes.js";
 import * as Plantillas from "./lib/plantillas.js";
@@ -399,9 +400,15 @@ export default function App({ onSalir }) {
   const [auditAbierta, setAuditAbierta] = useState(false);
   const [auditTipo, setAuditTipo] = useState("");         // v6: filtro por tipo de hallazgo
   const [lote, setLote] = useState({ abierto: false, texto: "", filas: [], revision: null, procesando: false, progreso: { done: 0, total: 0 }, resultados: { ok: [], pendientes: [], errores: [] } });
+  const [retomar, setRetomar] = useState(null);   // { wsId, estado, resumen } — nunca se retoma solo
   const scrollRef = useRef(null);
   const fileRef = useRef(null);
   const fileLoteRef = useRef(null);
+  /* Identidad de ESTA pestaña. Va en un ref y no en el estado porque no debe
+     cambiar nunca mientras la pestaña viva: es lo que distingue "sigo siendo yo
+     el dueño del lote" de "me lo quitó otro". */
+  const duenioRef = useRef("tab_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8));
+  const latidoRef = useRef(null);
 
   useEffect(() => {
     const onR = () => setNarrow(window.innerWidth < 900);
@@ -488,6 +495,14 @@ export default function App({ onSalir }) {
     } catch (e) {}
     setAprendizaje(ap);
     setAudit(null); setAuditAbierta(false); setAuditTipo(""); setBusqueda("");
+    /* Lote a medio procesar: se OFRECE retomar, nunca se retoma solo. Reanudar
+       algo que gasta dinero sin permiso es peor que no reanudarlo. */
+    setRetomar(null);
+    try {
+      const g = await storage.get(Lote.claveEstado(id));
+      const estado = g && g.value ? JSON.parse(g.value) : null;
+      if (Lote.estaInacabado(estado)) setRetomar({ wsId: id, estado, resumen: Lote.resumenParaRetomar(estado) });
+    } catch (e) { /* sin progreso recuperable: no es un fallo que deba molestar */ }
   }
   /* UNA petición con los conteos de todos los negocios, en vez de una por
      negocio trayendo todas sus claves solo para medir su longitud. */
@@ -801,6 +816,46 @@ export default function App({ onSalir }) {
     const resultado = revisar(filas, { catalogo, ejemplos: Plantillas.DESCRIPCIONES_EJEMPLO });
     setLote((prev) => ({ ...prev, revision: { resultado, excluir: tiposExcluiblesPorDefecto(resultado) } }));
   }
+  /* ==========================================================================
+     RESISTENCIA DEL LOTE — reclamo, latido y progreso.
+     --------------------------------------------------------------------------
+     PRINCIPIO QUE GOBIERNA LOS TRES (nace del bug de la Fase 2b-límites, donde
+     un fallo del aprendizaje marcaba como error una línea YA guardada):
+
+       Todo efecto secundario posterior a una escritura exitosa debe estar
+       AISLADO de esa escritura.
+
+     Por eso las tres funciones de abajo se tragan su propio fallo y lo dejan en
+     el log: si el latido no renueva, si el progreso no se guarda o si la
+     liberación no ocurre, el producto que ya está en la base SIGUE guardado y
+     su línea SIGUE marcada como hecha. Lo contrario haría pagar dos veces por
+     el fallo de algo secundario.
+     ========================================================================== */
+  function pararLatido() {
+    if (latidoRef.current) { clearInterval(latidoRef.current); latidoRef.current = null; }
+  }
+  function arrancarLatido(clave) {
+    pararLatido();
+    latidoRef.current = setInterval(() => {
+      // Aislado: un latido que falla NO detiene el proceso ni pierde nada.
+      reserva.renovar(clave, duenioRef.current, Lote.TTL_RECLAMO_MS)
+        .then((r) => { if (!r.ok) console.warn("[INEDIT] La reserva del lote ya no es de esta pestaña."); })
+        .catch((e) => console.warn("[INEDIT] No se pudo renovar la reserva del lote:", e && e.message));
+    }, Lote.LATIDO_MS);
+  }
+  async function guardarProgreso(wsIdDestino, estado) {
+    // Aislado: el progreso es una comodidad para retomar, no la verdad. La
+    // verdad son los productos ya escritos en el catálogo.
+    try { await storage.set(Lote.claveEstado(wsIdDestino), JSON.stringify(estado)); }
+    catch (e) { console.warn("[INEDIT] No se pudo guardar el progreso del lote:", e && e.message); }
+  }
+  async function soltarLote(wsIdDestino) {
+    pararLatido();
+    // Aislado: si no se puede liberar, el reclamo vence solo por TTL.
+    try { await reserva.liberar(Lote.claveReclamo(wsIdDestino), duenioRef.current); }
+    catch (e) { console.warn("[INEDIT] No se pudo liberar la reserva del lote:", e && e.message); }
+  }
+
   async function procesarLote() {
     const plan = planDe(empresaIdDe(ws)).plan;
     /* TOPE DE LÍNEAS: sale del plan, ya no de un 80 escrito a mano.
@@ -861,15 +916,69 @@ export default function App({ onSalir }) {
     }
     if (partes.length) setAviso({ tipo: "err", texto: partes.join(" ") });
 
-    setLote((prev) => ({ ...prev, procesando: true, progreso: { done: 0, total: lineas.length }, resultados: { ok: [], pendientes: [], errores: [] } }));
+    const estado = Lote.estadoNuevo(lineas);
+    await correrLote(estado, Lote.indicesPorProcesar(estado, false));
+  }
+
+  /* Ejecuta (o retoma) un lote sobre un estado persistido. `porHacer` son los
+     ÍNDICES que faltan: retomar no vuelve a llamar por lo ya guardado ni por lo
+     que quedó como pregunta, porque eso ya se pagó. */
+  async function correrLote(estadoInicial, porHacer) {
+    const claveRec = Lote.claveReclamo(wsId);
+    /* RESERVA DEL LOTE. Falla CERRADO a propósito: si la base no responde, la
+       llamada lanza y NO se procesa nada. Conceder el lote sin poder escribir
+       quién lo tiene es justo lo que dejaría a dos pestañas creyéndose dueñas.
+       (El techo diario hace lo contrario porque protege dinero, no integridad;
+       ver server/db.js.) */
+    let rec;
+    try {
+      rec = await reserva.reclamar(claveRec, duenioRef.current, Lote.TTL_RECLAMO_MS);
+    } catch (e) {
+      setAviso({ tipo: "err", texto: "No pude reservar el lote (la base no respondió). No se procesó nada; reintenta en unos segundos." });
+      return;
+    }
+    if (!rec.ok) {
+      setAviso({ tipo: "err", texto: "Este lote lo está procesando otra pestaña o sesión"
+        + (rec.segundosRestantes ? " (su reserva vence en " + rec.segundosRestantes + " s)" : "")
+        + ". No se envió ninguna línea para no duplicar productos ni gasto." });
+      return;
+    }
+    arrancarLatido(claveRec);
+
+    const estado = { ...estadoInicial, hechas: [...(estadoInicial.hechas || [])],
+      pendientes: [...(estadoInicial.pendientes || [])], errores: [...(estadoInicial.errores || [])],
+      guardados: [...(estadoInicial.guardados || [])] };
+    const lineas = estado.lineas;
+    setRetomar(null);
+    setLote((prev) => ({ ...prev, procesando: true, progreso: { done: 0, total: porHacer.length },
+      resultados: { ok: estado.guardados.map((g) => ({ linea: g.linea, item: g, avisos: g.avisos })),
+        pendientes: [...estado.pendientes], errores: [...estado.errores] } }));
     let base = [...catalogo];
     /* El aprendizaje se encadena DENTRO del lote: sin esto, cada producto
        partía del estado de React (que no se refresca en un bucle) y la IA nunca
        veía las abreviaturas aprendidas en las líneas anteriores del mismo lote. */
     let apLote = aprendizaje;
-    const res = { ok: [], pendientes: [], errores: [] };
-    for (let i = 0; i < lineas.length; i++) {
+    const res = { ok: estado.guardados.map((g) => ({ linea: g.linea, item: g, avisos: g.avisos })),
+      pendientes: [...estado.pendientes], errores: [...estado.errores] };
+    let seguidos = 0, ultimoMotivo = "";
+    for (let n = 0; n < porHacer.length; n++) {
+      const i = porHacer[n];
       const linea = lineas[i];
+      /* CORTACIRCUITOS. Los cinco datos del mensaje son obligatorios, igual que
+         el 429 del techo dice plan, techo y usadas: qué umbral se cruzó y su
+         valor, el último motivo, cuánto se salvó, cuánto queda y qué hacer. Un
+         "algo falló" hace que el usuario relance el lote entero. */
+      if (seguidos >= Lote.FALLOS_SEGUIDOS_TOPE) {
+        await guardarProgreso(wsId, estado);
+        await soltarLote(wsId);
+        setCatalogo(base);
+        setLote((prev) => ({ ...prev, procesando: false,
+          resultados: { ok: [...res.ok], pendientes: [...res.pendientes], errores: [...res.errores] } }));
+        setAviso({ tipo: "err", texto: Lote.mensajeCortacircuitos({
+          seguidos, tope: Lote.FALLOS_SEGUIDOS_TOPE, ultimoMotivo,
+          guardados: estado.hechas.length, faltan: Lote.indicesPorProcesar(estado, false).length }) });
+        return;
+      }
       try {
         const r = await llamarAsistente([{ role: "user", content: linea }], ws, base, apLote, true);
         if (r && r.producto) { r.producto.nombre = limpiarNombre(r.producto.nombre); r.producto.enlace = urlSegura(r.producto.enlace); }
@@ -886,9 +995,18 @@ export default function App({ onSalir }) {
             try { await storage.set("cat:" + wsId + ":prod:" + item.id, JSON.stringify(item)); }
             catch (e2) { guardado = false; }
             if (!guardado) {
-              res.errores.push({ linea, motivo: "No se pudo guardar (la base no respondió). Reintenta esta línea." });
+              const motivo = "No se pudo guardar (la base no respondió). Reintenta esta línea.";
+              res.errores.push({ linea, motivo }); estado.errores.push({ i, linea, motivo });
+              seguidos++; ultimoMotivo = motivo;
             } else {
               base = [item, ...base]; res.ok.push({ linea, item, avisos: avisos.length });
+              /* LA MARCA DE «HECHA» VA AQUÍ: en el mismo punto donde el producto
+                 se escribió, NUNCA después de sus efectos secundarios. Si luego
+                 falla el aprendizaje, el progreso o el latido, la línea sigue
+                 hecha y retomar no la reprocesa ni la vuelve a cobrar. */
+              estado.hechas.push(i);
+              estado.guardados.push({ i, linea, nombre: item.nombre, referencia: item.referencia, avisos: avisos.length });
+              seguidos = 0;
               /* El aprendizaje va DESPUÉS de contar el producto como guardado,
                  y por eso su fallo no puede tumbar la línea: el producto ya
                  está escrito. Sin este try, cualquier excepción aquí caía en el
@@ -902,10 +1020,21 @@ export default function App({ onSalir }) {
                 console.warn("[INEDIT] No se pudo registrar el aprendizaje de esta línea:", e3 && e3.message);
               }
             }
-          } else res.errores.push({ linea, motivo: v.errores[0] });
+          } else {
+            res.errores.push({ linea, motivo: v.errores[0] }); estado.errores.push({ i, linea, motivo: v.errores[0] });
+            seguidos++; ultimoMotivo = v.errores[0];
+          }
         } else if (r && r.estado === "pregunta") {
-          res.pendientes.push({ linea, pregunta: r.mensaje || "Necesito un dato más.", opciones: Array.isArray(r.opciones) ? r.opciones : [], resp: r });
-        } else res.errores.push({ linea, motivo: "No se pudo estructurar la respuesta." });
+          const p = { linea, pregunta: r.mensaje || "Necesito un dato más.", opciones: Array.isArray(r.opciones) ? r.opciones : [], resp: r };
+          res.pendientes.push(p);
+          // Ya se pagó la llamada: la pregunta se conserva para resolverla, no
+          // para repetirla. Una pendiente NO es un fallo -> no cuenta al umbral.
+          estado.pendientes.push({ ...p, i }); seguidos = 0;
+        } else {
+          const motivo = "No se pudo estructurar la respuesta.";
+          res.errores.push({ linea, motivo }); estado.errores.push({ i, linea, motivo });
+          seguidos++; ultimoMotivo = motivo;
+        }
       } catch (e) {
         /* TECHO ALCANZADO: se PARA el lote. Seguir el bucle solo conseguiría
            300 líneas marcadas como "error de conexión" y 300 peticiones
@@ -915,24 +1044,83 @@ export default function App({ onSalir }) {
            que no se insiste.) */
         if (e && e.status === 429) {
           const t = e.techo || {};
-          const sinTocar = lineas.length - i;
-          setLote((prev) => ({ ...prev, progreso: { done: i, total: lineas.length },
+          const sinTocar = Lote.indicesPorProcesar(estado, false).length;
+          await guardarProgreso(wsId, estado);
+          await soltarLote(wsId);
+          setLote((prev) => ({ ...prev, progreso: { done: n, total: porHacer.length },
             resultados: { ok: [...res.ok], pendientes: [...res.pendientes], errores: [...res.errores] }, procesando: false }));
           setCatalogo(base);
           setAviso({ tipo: "err", texto: "Se detuvo el lote: alcanzaste el límite de "
             + (t.techo || "tu plan") + " productos por día"
             + (t.plan ? " del plan " + (PLANES[t.plan] ? PLANES[t.plan].nombre : t.plan) : "")
-            + ". Se guardaron " + res.ok.length + " y quedaron " + sinTocar + " sin procesar. Vuelve mañana o cambia de plan." });
+            + ". Se guardaron " + estado.hechas.length + " y quedaron " + sinTocar + " sin procesar. Vuelve mañana o cambia de plan."
+            + " El progreso está guardado: al volver podrás retomarlo sin repetir lo ya hecho." });
           return;
         }
         res.errores.push({ linea, motivo: "Error de conexión." });
+        estado.errores.push({ i, linea, motivo: "Error de conexión." });
+        seguidos++; ultimoMotivo = "Error de conexión.";
       }
-      setLote((prev) => ({ ...prev, progreso: { done: i + 1, total: lineas.length },
+      // Efecto secundario aislado: si el progreso no se guarda, lo ya escrito
+      // sigue escrito y la línea sigue marcada como hecha.
+      await guardarProgreso(wsId, estado);
+      setLote((prev) => ({ ...prev, progreso: { done: n + 1, total: porHacer.length },
         resultados: { ok: [...res.ok], pendientes: [...res.pendientes], errores: [...res.errores] } }));
     }
+    await guardarProgreso(wsId, estado);
+    await soltarLote(wsId);
     setCatalogo(base);
     setLote((prev) => ({ ...prev, procesando: false }));
   }
+  /* Retomar: solo tras decir que sí. `incluirErrores` decide si las líneas que
+     fallaron vuelven a intentarse — un 503 pasajero lo merece, un producto mal
+     descrito no. Lo guardado y lo pendiente NUNCA vuelven: ya se pagaron. */
+  async function retomarLote(incluirErrores) {
+    if (!retomar) return;
+    const estado = retomar.estado;
+    const porHacer = Lote.indicesPorProcesar(estado, incluirErrores);
+    if (incluirErrores) estado.errores = [];   // se reintentan: dejan de estar en la lista
+    setLote((prev) => ({ ...prev, abierto: true }));
+    await correrLote(estado, porHacer);
+  }
+  async function descartarLoteGuardado() {
+    if (!retomar) return;
+    try { await storage.delete(Lote.claveEstado(retomar.wsId)); }
+    catch (e) { setAviso({ tipo: "err", texto: "No pude descartar el progreso guardado. Reintenta en unos segundos." }); return; }
+    setRetomar(null);
+    setAviso({ tipo: "ok", texto: "Progreso descartado. Los productos que ya se habían guardado siguen en el catálogo." });
+  }
+
+  /* Reporte del lote. Se arma SOLO con lo que hay en memoria del negocio activo
+     (`Lote.hojasDelReporte` es una función pura: no lee almacenamiento ni sabe
+     de otros negocios), así que no puede arrastrar restos de un negocio
+     visitado antes en esta misma sesión. Se genera en el navegador; no se envía
+     a ningún sitio. */
+  function descargarReporteLote() {
+    const r = lote.resultados;
+    const estado = {
+      guardados: r.ok.map((o) => ({ linea: o.linea, nombre: (o.item && o.item.nombre) || "", referencia: (o.item && o.item.referencia) || "", avisos: o.avisos || 0 })),
+      pendientes: r.pendientes.map((p) => ({ linea: p.linea, pregunta: p.pregunta })),
+      errores: r.errores.map((e) => ({ linea: e.linea, motivo: e.motivo })),
+    };
+    if (!estado.guardados.length && !estado.pendientes.length && !estado.errores.length) {
+      setAviso({ tipo: "err", texto: "Todavía no hay resultados que reportar." }); return;
+    }
+    descargarLibro("Lote_" + ws.submarca.replace(/\s+/g, "_") + ".xlsx", Lote.hojasDelReporte(estado));
+  }
+
+  /* Resolución masiva: una sola respuesta para todas las líneas que hicieron la
+     MISMA pregunta. Requiere el permiso del plan (Profesional en adelante), que
+     el motor de la Fase 1b ya definía y hasta hoy nadie consumía. */
+  function resolverGrupo(grupo, respuesta) {
+    const texto = String(respuesta || "").trim();
+    if (!texto) return;
+    const lineas = grupo.items.map((p) => p.linea + " — " + texto);
+    setLote((prev) => ({ ...prev, texto: lineas.join("\n"), filas: [], revision: null,
+      resultados: { ...prev.resultados, pendientes: prev.resultados.pendientes.filter((p) => !grupo.items.includes(p)) } }));
+    setAviso({ tipo: "ok", texto: grupo.items.length + " líneas quedaron listas con esa respuesta. Pulsa «Procesar con la IA» para enviarlas." });
+  }
+
   function resolverPendiente(p) {
     setVista("crear");
     setLote((prev) => ({ ...prev, abierto: false, resultados: { ...prev.resultados, pendientes: prev.resultados.pendientes.filter((x) => x !== p) } }));
@@ -1027,6 +1215,35 @@ export default function App({ onSalir }) {
         <div style={{ background: aviso.tipo === "ok" ? C.greenbg : C.redbg, color: aviso.tipo === "ok" ? C.green : C.red }}
           className="px-5 py-2 text-sm font-medium flex items-center gap-2 in-fade">
           {aviso.tipo === "ok" ? <Check size={15} /> : <AlertTriangle size={15} />}{aviso.texto}
+        </div>
+      )}
+
+      {/* PREGUNTA DE RETOMAR. Nunca se reanuda solo: retomar gasta dinero, así
+          que se ofrece y se espera. Se dice exactamente qué se salta y por qué,
+          para que "retomar" no suene a "empezar otra vez". */}
+      {retomar && retomar.wsId === wsId && !lote.procesando && (
+        <div style={{ background: C.amberbg, color: C.amber, borderBottom: "1px solid " + C.amber }} className="px-5 py-2 text-sm in-fade">
+          <div className="flex items-center gap-2 font-medium">
+            <RotateCcw size={15} />
+            Quedó un lote a medias en {ws.submarca}: {retomar.resumen.guardadas} de {retomar.resumen.total} guardadas, faltan {retomar.resumen.faltan}.
+          </div>
+          <div style={{ opacity: 0.9 }} className="text-xs mt-1">
+            Lo ya guardado y las preguntas pendientes no se vuelven a enviar: ya se pagaron.
+            {retomar.resumen.errores > 0 && " Hay " + retomar.resumen.errores + " líneas con error; puedes reintentarlas o dejarlas fuera."}
+          </div>
+          <div className="flex flex-wrap gap-2 mt-2">
+            <button onClick={() => retomarLote(false)} style={btn(C.amber, C.white)} className="px-3 py-1 text-xs font-semibold in-hover">
+              Retomar las {retomar.resumen.faltan} que faltan
+            </button>
+            {retomar.resumen.errores > 0 && (
+              <button onClick={() => retomarLote(true)} style={btn(C.white, C.amber)} className="px-3 py-1 text-xs font-semibold in-hover">
+                Retomar y reintentar los {retomar.resumen.errores} errores
+              </button>
+            )}
+            <button onClick={descartarLoteGuardado} style={btn(C.white, C.muted)} className="px-3 py-1 text-xs in-hover">
+              Descartar el progreso
+            </button>
+          </div>
         </div>
       )}
 
@@ -1128,6 +1345,35 @@ export default function App({ onSalir }) {
                   <div className="mt-2 space-y-1 text-xs">
                     {lote.resultados.ok.length > 0 && (() => { const conAv = lote.resultados.ok.filter((o) => o.avisos > 0).length;
                       return <div style={{ color: C.green }} className="font-medium">✓ {lote.resultados.ok.length} guardados{conAv ? " · " + conAv + " con avisos de formato (revísalos con la Auditoría del catálogo)" : ""}</div>; })()}
+
+                    {!lote.procesando && (
+                      <button onClick={descargarReporteLote} style={btn(C.white, C.navy)} className="px-2 py-1 text-xs font-medium flex items-center gap-1 in-hover">
+                        <Download size={12} />Descargar reporte del lote
+                      </button>
+                    )}
+
+                    {/* RESOLUCIÓN MASIVA: una respuesta para todas las líneas que
+                        hicieron la MISMA pregunta. Del plan Profesional en
+                        adelante — primer consumidor del permiso. */}
+                    {lote.resultados.pendientes.length > 1 && puede(planDe(empresaIdDe(ws)).plan, "resolucion_masiva") && (
+                      <div style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 8 }} className="p-2 space-y-2">
+                        <Lbl>Resolver varias de una vez</Lbl>
+                        {Lote.agruparPendientes(lote.resultados.pendientes).filter((g) => g.items.length > 1).map((g) => (
+                          <div key={g.clave} className="space-y-1">
+                            <div style={{ color: C.navy }} className="text-xs font-medium">{g.items.length} líneas preguntan: “{g.pregunta}”</div>
+                            <div className="flex flex-wrap gap-1">
+                              {g.opciones.map((o) => (
+                                <button key={o} onClick={() => resolverGrupo(g, o)} style={btn(C.cyanbg, C.cyanD)} className="px-2 py-0.5 text-xs in-hover">{o}</button>
+                              ))}
+                              <input placeholder="o escribe la respuesta y pulsa Enter"
+                                onKeyDown={(ev) => { if (ev.key === "Enter") { resolverGrupo(g, ev.target.value); ev.target.value = ""; } }}
+                                style={{ border: "1px solid " + C.line, borderRadius: 6 }} className="px-2 py-0.5 text-xs flex-1 min-w-[180px] outline-none" />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     {lote.resultados.pendientes.map((p, i) => (
                       <div key={i} style={{ background: C.amberbg, color: C.amber, border: "1px solid " + C.amber, borderRadius: 6 }} className="px-2 py-1 flex items-center justify-between gap-2">
                         <span className="truncate">“{p.linea}” — {p.pregunta}</span>

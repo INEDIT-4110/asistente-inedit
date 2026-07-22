@@ -208,6 +208,76 @@ async function fusionar(clave, objetoJson) {
   );
 }
 
+/* ============================================================================
+   RECLAMO DEL LOTE — quién es el dueño, decidido por Postgres.
+   ----------------------------------------------------------------------------
+   El problema: dos pestañas abiertas en el mismo negocio pueden lanzar o
+   retomar el MISMO lote a la vez y procesar cada línea dos veces — duplicando
+   productos y pagando el doble. Ordenar el código del navegador no lo arregla:
+   una pestaña no sabe qué está haciendo la otra. Se arregla donde se cruzan.
+
+   Toda la decisión cabe en UNA sentencia, que es lo que la hace atómica: nadie
+   se puede colar entre "mirar si está libre" y "quedárselo".
+     · Sin conflicto           -> inserta y GANA.
+     · Conflicto, ya vencido   -> lo pisa y GANA.
+     · Conflicto, aún vigente  -> el WHERE es falso, no devuelve fila, PIERDE.
+
+   El CASE sobre `jsonb_typeof` no es adorno: si en esa clave quedara un valor
+   sin `expira` o con algo que no es número, el cast reventaría o daría NULL, y
+   NULL nunca es "< ahora" — el lote quedaría bloqueado PARA SIEMPRE por una
+   fila corrupta. Tratando lo ilegible como vencido, el sistema se recupera solo.
+
+   ⚠ ASIMETRÍA DELIBERADA CON EL TECHO DIARIO — no copiar el criterio de uno al
+   otro. El techo protege DINERO y falla ABIERTO: si el contador no responde se
+   deja pasar, porque negar el producto entero es peor que un sobrepaso pequeño.
+   El reclamo protege INTEGRIDAD y falla CERRADO: si la base no responde NO se
+   concede, porque conceder un reclamo que no se pudo escribir es exactamente lo
+   que haría que dos pestañas se creyeran dueñas a la vez. Distinto bien
+   protegido, distinta forma de fallar.
+   ============================================================================ */
+async function reclamar(clave, duenio, ttlMs) {
+  const ahora = Date.now();
+  const expira = ahora + ttlMs;
+  const { rows } = await consultar(
+    `INSERT INTO kv (k, v, updated_at) VALUES ($1, $2::jsonb, now())
+     ON CONFLICT (k) DO UPDATE
+        SET v = EXCLUDED.v, updated_at = now()
+        WHERE (CASE WHEN jsonb_typeof(kv.v->'expira') = 'number'
+                    THEN (kv.v->>'expira')::bigint
+                    ELSE 0 END) < $3
+     RETURNING v`,
+    [clave, JSON.stringify({ duenio, expira, desde: ahora }), ahora]
+  );
+  if (rows.length) return { ganado: true, valor: rows[0].v };
+  // Se perdió: se lee quién lo tiene para poder explicarlo en castellano.
+  const actual = await consultar("SELECT v FROM kv WHERE k = $1", [clave]);
+  return { ganado: false, valor: actual.rows.length ? actual.rows[0].v : null };
+}
+
+/* Renovar (latido). Solo lo consigue quien YA es el dueño: si otro se lo llevó
+   porque este proceso se quedó dormido, el UPDATE no toca ninguna fila y el
+   dueño se entera de que ya no lo es. */
+async function renovar(clave, duenio, ttlMs) {
+  const expira = Date.now() + ttlMs;
+  const { rows } = await consultar(
+    `UPDATE kv SET v = jsonb_set(v, '{expira}', to_jsonb($3::bigint)), updated_at = now()
+      WHERE k = $1 AND v->>'duenio' = $2
+      RETURNING v`,
+    [clave, duenio, expira]
+  );
+  return { renovado: rows.length > 0, valor: rows.length ? rows[0].v : null };
+}
+
+/* Liberar al terminar, para no hacer esperar el TTL entero a la siguiente
+   pestaña. Solo borra SU propio reclamo: si ya se lo llevó otro, no se lo quita. */
+async function liberar(clave, duenio) {
+  const { rows } = await consultar(
+    `DELETE FROM kv WHERE k = $1 AND v->>'duenio' = $2 RETURNING k`,
+    [clave, duenio]
+  );
+  return { liberado: rows.length > 0 };
+}
+
 /* Registro de consumo (solo-añadir). Nunca lanza: si falla, se pierde una
    medición, no la llamada del usuario. */
 async function registrarUso(u) {
@@ -257,4 +327,4 @@ async function contarUsoHoy(empresa) {
   return rows.length ? rows[0].n : 0;
 }
 
-module.exports = { pool, ensureDB, consultar, esTransitorio, fusionar, registrarUso, contarUsoHoy, ZONA };
+module.exports = { pool, ensureDB, consultar, esTransitorio, fusionar, registrarUso, contarUsoHoy, ZONA, reclamar, renovar, liberar };

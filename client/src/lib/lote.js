@@ -1,0 +1,132 @@
+import { claveComparacion } from "./prevuelo.js";
+
+/* ============================================================================
+   LOTE RESISTENTE — lógica pura: qué falta, cómo se agrupa, qué se reporta.
+   ----------------------------------------------------------------------------
+   Sin React y sin red, igual que `prevuelo.js`, para poder probarlo entero sin
+   gastar un solo token. Todo lo que toca la base o el reloj vive en App.jsx.
+   ============================================================================ */
+
+export const TTL_RECLAMO_MS = 90000;   // vida de un reclamo sin renovar
+export const LATIDO_MS = 30000;        // se renueva 3 veces antes de vencer:
+                                       // un tropiezo de red no le quita el lote
+                                       // a quien sigue trabajando.
+export const FALLOS_SEGUIDOS_TOPE = 5; // umbral del cortacircuitos
+
+export function claveEstado(wsId) { return "lote:" + wsId + ":estado"; }
+export function claveReclamo(wsId) { return "lote:" + wsId + ":reclamo"; }
+
+/* Estado inicial de un lote que empieza. `hechas` guarda ÍNDICES de la lista
+   original: así se sabe exactamente qué falta aunque el orden se conserve. */
+export function estadoNuevo(lineas) {
+  return {
+    id: "lote_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8),
+    creado: Date.now(),
+    lineas: lineas.slice(),
+    hechas: [],       // guardadas con éxito (el producto está en la base)
+    pendientes: [],   // { i, linea, pregunta, opciones, resp } — ya pagadas
+    errores: [],      // { i, linea, motivo }
+    guardados: [],    // { i, linea, nombre, referencia, avisos }
+  };
+}
+
+/* Qué queda por procesar al retomar.
+
+   REGLA DE ORO (nace del bug de la Fase 2b-límites): una línea está HECHA
+   cuando su producto se escribió, punto. Lo que pase después —el aprendizaje,
+   el guardado del progreso, el latido— no puede devolverla a la cola: eso
+   sería pagar dos veces por el fallo de algo secundario.
+
+   Las PENDIENTES tampoco vuelven: ya se pagó la llamada y la pregunta está
+   guardada; se resuelven, no se reprocesan. Los ERRORES sí pueden reintentarse,
+   pero solo si el usuario lo pide (`incluirErrores`): un 503 pasajero merece
+   otra oportunidad, un producto mal descrito no. */
+export function indicesPorProcesar(estado, incluirErrores = false) {
+  const fuera = new Set([
+    ...(estado.hechas || []),
+    ...((estado.pendientes || []).map((p) => p.i)),
+  ]);
+  if (!incluirErrores) for (const e of (estado.errores || [])) fuera.add(e.i);
+  const out = [];
+  for (let i = 0; i < (estado.lineas || []).length; i++) if (!fuera.has(i)) out.push(i);
+  return out;
+}
+
+export function estaInacabado(estado) {
+  if (!estado || !Array.isArray(estado.lineas) || !estado.lineas.length) return false;
+  return indicesPorProcesar(estado, false).length > 0;
+}
+
+/* Resumen para la pregunta de retomar. Nunca se retoma solo: reanudar algo que
+   gasta dinero sin permiso es peor que no reanudarlo. */
+export function resumenParaRetomar(estado) {
+  return {
+    total: (estado.lineas || []).length,
+    guardadas: (estado.hechas || []).length,
+    pendientes: (estado.pendientes || []).length,
+    errores: (estado.errores || []).length,
+    faltan: indicesPorProcesar(estado, false).length,
+    creado: estado.creado || null,
+  };
+}
+
+/* Agrupa pendientes por la MISMA pregunta, comparando normalizado (sin tildes,
+   espacios colapsados, mayúsculas) con la misma función que usa el pre-vuelo:
+   una sola definición de "esto es lo mismo" en todo el proyecto. */
+export function agruparPendientes(pendientes) {
+  const mapa = new Map();
+  for (const p of (pendientes || [])) {
+    const k = claveComparacion(p.pregunta);
+    if (!mapa.has(k)) mapa.set(k, { clave: k, pregunta: p.pregunta, opciones: p.opciones || [], items: [] });
+    mapa.get(k).items.push(p);
+  }
+  return [...mapa.values()].sort((a, b) => b.items.length - a.items.length);
+}
+
+/* Mensaje del cortacircuitos. Los cinco datos son obligatorios, del mismo modo
+   que el 429 del techo dice plan, techo y usadas: sin ellos el usuario lee
+   "algo falló" y vuelve a lanzar el lote entero — el gasto que esto evita. */
+export function mensajeCortacircuitos({ seguidos, tope, ultimoMotivo, guardados, faltan }) {
+  return "Se detuvo el lote: " + seguidos + " líneas seguidas fallaron (el límite son " + tope + ")."
+    + " Último fallo: " + (ultimoMotivo || "sin detalle") + "."
+    + " Se guardaron " + guardados + " y quedan " + faltan + " sin procesar."
+    + " El progreso está guardado: puedes retomarlo cuando se resuelva el problema.";
+}
+
+/* ----------------------------------------------------------------------------
+   REPORTE DESCARGABLE
+   ----------------------------------------------------------------------------
+   Se arma SOLO con lo que se le pasa —el estado en memoria del negocio activo—
+   y no lee nada por su cuenta: ni almacenamiento, ni otros negocios, ni nada
+   persistido que pudiera arrastrar restos de un negocio visitado antes en la
+   misma sesión. Al ser una función pura, esa garantía es estructural y no una
+   promesa: no tiene forma de acceder a otra cosa.
+
+   Los motivos que salen aquí son cadenas escritas por la aplicación, nunca el
+   `message` de una excepción: un error crudo puede traer rutas del servidor o
+   trozos de la cadena de conexión.
+---------------------------------------------------------------------------- */
+export const HOJAS_REPORTE = ["GUARDADOS", "PENDIENTES", "ERRORES"];
+
+export function hojasDelReporte(estado) {
+  return [
+    {
+      nombre: "GUARDADOS",
+      header: ["LINEA", "NOMBRE", "REFERENCIA", "AVISOS_DE_FORMATO"],
+      filas: (estado.guardados || []).map((g) => ({
+        LINEA: g.linea || "", NOMBRE: g.nombre || "", REFERENCIA: g.referencia || "",
+        AVISOS_DE_FORMATO: g.avisos || 0,
+      })),
+    },
+    {
+      nombre: "PENDIENTES",
+      header: ["LINEA", "PREGUNTA"],
+      filas: (estado.pendientes || []).map((p) => ({ LINEA: p.linea || "", PREGUNTA: p.pregunta || "" })),
+    },
+    {
+      nombre: "ERRORES",
+      header: ["LINEA", "MOTIVO"],
+      filas: (estado.errores || []).map((e) => ({ LINEA: e.linea || "", MOTIVO: e.motivo || "" })),
+    },
+  ];
+}
