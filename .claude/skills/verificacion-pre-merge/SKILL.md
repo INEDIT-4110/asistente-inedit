@@ -41,6 +41,16 @@ git diff client/src/App.jsx | grep -E "^[+-].*(RULE_BASE|TÉRMINOS AMBIGUOS|DICC
 
 Debe salir **vacío**. `RULE_BASE` es el prompt del estándar y está congelado por `CLAUDE.md`, pero hay una segunda razón que se olvida: **es el prefijo cacheado** del proxy (`systemStatic`). Cambiar un solo byte invalida la caché de prompts para todos y encarece cada llamada hasta que se vuelva a llenar. Si un cambio necesita tocarlo, se dice explícitamente y se decide aparte — nunca de refilón dentro de otro trabajo.
 
+**5 · Las guardas de fases anteriores siguen vigilando algo**
+
+Cuando un cambio **mueve o reestructura** código que ya tenía guardas —pruebas que comprueban una propiedad mirando la forma del código—, **no basta con que esas guardas pasen**. Hay que confirmar que siguen vigilando la **propiedad real** y no una forma que ya no existe.
+
+Una guarda escrita contra `storage.set("cat:" + wsId ...)` deja de encontrar nada el día que esa concatenación se sustituye por una función. Entonces pasa por vacía —o alguien la borra por «obsoleta»— y **la protección se pierde en silencio**, justo cuando el código acaba de cambiar y más falta hacía.
+
+Ocurrió de verdad en la Fase 3: dos guardas de 2b-resistencia dejaron de aplicar al mover la escritura a la pieza compartida. La propiedad seguía siendo cierta, así que se **reexpresaron contra la forma nueva**; borrarlas habría sido perder la vigilancia sin enterarse.
+
+Regla: si tu cambio toca código cubierto por una guarda vieja, **léela** y decide entre reexpresarla o justificar por escrito que la propiedad ya no aplica. Nunca la tercera opción, que es no mirar.
+
 ## Si tocaste el cliente
 
 Añade `npm run build`. Que las pruebas pasen no garantiza que el bundle compile — un import roto en `App.jsx` solo se ve al construir.

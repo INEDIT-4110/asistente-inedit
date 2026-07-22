@@ -62,6 +62,25 @@ El techo se cobra por empresa, pero la sesión no guarda ninguna: el `empresaId`
 
 ---
 
+## 5 · Los gastos operativos son confidenciales y hoy los ve cualquiera
+
+**Dónde:** `client/src/App.jsx` — el campo de gastos en el panel de parámetros de la Calculadora; el valor vive en `config:precio:{negocio}`.
+**Introducido en:** Fase 4a (calculadora).
+
+La especificación de la calculadora (§6) dice que los gastos operativos —nómina, arriendo, servicios— deben ser visibles y editables **solo para el rol administrador** de la empresa: quien cataloga productos ve el precio y el margen, no la nómina. **Ese rol no existe todavía.**
+
+**Por qué se construyó igual:** sin gastos operativos no hay utilidad neta, ni punto de equilibrio, ni el veredicto «no paga gastos» — que es justo lo que distingue *vender caro* de *ganar dinero*, y el núcleo de la hoja de cálculo original. Aplazarlo no habría dado «la calculadora a medias» sino otra herramienta que no cumple la especificación.
+
+**Por qué no amplía la exposición de hoy:** con contraseña de equipo compartida, quien entra ya ve todos los negocios y todo su catálogo. No se añade un privilegio nuevo; se añade un dato más al mismo saco.
+
+**Lo que NO se hizo, a propósito:** una sección «solo administradores» que hoy no valide nada. Sería una restricción falsa —de las que acordamos no inventar antes de tiempo— y peor que no tener nada, porque aparenta una protección inexistente.
+
+**Cómo está señalado:** junto al campo hay un aviso que dice *por qué* está expuesto, no solo que lo está — la diferencia entre una decisión documentada y un descuido.
+
+**Qué hacer en Fase 2:** ocultar el campo y su valor a quien no sea administrador de la empresa, y no enviarlo al cliente en la respuesta de configuración.
+
+---
+
 ## Al cerrar cada uno
 
 Táchalo aquí y anótalo en el Registro de Mejoras de la versión correspondiente. Si un pendiente deja de aplicar porque el diseño cambió, **dilo explícitamente** en vez de borrarlo en silencio.

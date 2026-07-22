@@ -7,6 +7,12 @@ import { Send, Plus, Pencil, Trash2, Check, X, ChevronDown, ChevronRight,
 import { storage, usoDeHoy, reserva } from "./lib/storage.js";
 import * as Lote from "./lib/lote.js";
 import { claveProducto, PREFIJO_PRODUCTOS, guardarProducto } from "./lib/producto.js";
+import * as Precio from "./lib/precio.js";
+/* El motor de precio se importa del archivo CONGELADO de la raíz — no hay copia
+   en el cliente. Ver el alias en vite.config.js y la Parte 2 de la
+   especificación: las tres vías importan el mismo archivo, para que corregir
+   una fórmula la corrija en las tres. */
+import * as Calc from "@calculadora";
 import { llamadaAPI } from "./lib/asistente.js";
 import { PLANES, PLAN_POR_DEFECTO, PREFIJO_PLANES, clavePlan, normalizarPlan, slugEmpresa, puede, limite } from "./lib/planes.js";
 import * as Plantillas from "./lib/plantillas.js";
@@ -402,6 +408,9 @@ export default function App({ onSalir }) {
   const [auditTipo, setAuditTipo] = useState("");         // v6: filtro por tipo de hallazgo
   const [lote, setLote] = useState({ abierto: false, texto: "", filas: [], revision: null, procesando: false, progreso: { done: 0, total: 0 }, resultados: { ok: [], pendientes: [], errores: [] } });
   const [retomar, setRetomar] = useState(null);   // { wsId, estado, resumen } — nunca se retoma solo
+  const [cfgPrecio, setCfgPrecio] = useState(Precio.configVacia());
+  const [calc, setCalc] = useState({ campos: { costoSinIva: "", objetivo: "", categoria: "", fleteUnitario: "", merma: "", rotacion: "", precioMercado: "" }, resultado: null, errores: [] });
+  const [cfgAbierta, setCfgAbierta] = useState(false);
   const scrollRef = useRef(null);
   const fileRef = useRef(null);
   const fileLoteRef = useRef(null);
@@ -496,6 +505,13 @@ export default function App({ onSalir }) {
     } catch (e) {}
     setAprendizaje(ap);
     setAudit(null); setAuditAbierta(false); setAuditTipo(""); setBusqueda("");
+    /* Parámetros de precio del NEGOCIO (no de la empresa: ver precio.js). */
+    try {
+      const g = await storage.get(Precio.claveConfigPrecio(id));
+      setCfgPrecio(g && g.value ? JSON.parse(g.value) : Precio.configVacia());
+    } catch (e) { setCfgPrecio(Precio.configVacia()); }
+    setCalc((c) => ({ ...c, resultado: null, errores: [] }));
+
     /* Lote a medio procesar: se OFRECE retomar, nunca se retoma solo. Reanudar
        algo que gasta dinero sin permiso es peor que no reanudarlo. */
     setRetomar(null);
@@ -620,6 +636,53 @@ export default function App({ onSalir }) {
       setChat([...cu, { from: "asistente", text: "Hubo un problema de conexión. Inténtalo de nuevo; la conversación no se perdió.", opciones: [] }]);
     }
     setLoading(false);
+  }
+
+  /* ==========================================================================
+     CALCULADORA — vía 1: pestaña autónoma.
+     --------------------------------------------------------------------------
+     El motor NO se toca y NO se le habla directamente: todo pasa por la puerta
+     de `precio.js`, que traduce lo que escribe una persona y rechaza lo dudoso.
+     Sin esa puerta, «7.500» entra al motor como 7,5 y el precio final sale en
+     100 pesos en vez de 12.900 — sin un solo error, con decisión «LISTO».
+     ========================================================================== */
+  function calcular() {
+    const cat = calc.campos.categoria;
+    const negocio = Precio.parametrosDeNegocio(cfgPrecio, cat);
+    const catConf = (cfgPrecio.categorias || {})[String(cat || "").toUpperCase()] || {};
+    const entrada = {
+      costoSinIva: calc.campos.costoSinIva,
+      objetivo: calc.campos.objetivo !== "" ? calc.campos.objetivo : catConf.margenObjetivo,
+      fleteUnitario: calc.campos.fleteUnitario,
+      // La merma solo cuenta si la categoría es perecedera (Parte 5 de la
+      // especificación): en el resto ni se pregunta ni se aplica.
+      merma: Precio.categoriaEsPerecedera(cfgPrecio, cat) ? calc.campos.merma : "",
+      rotacion: calc.campos.rotacion !== "" ? calc.campos.rotacion : catConf.rotacion,
+      ivaProveedor: (cfgPrecio.general || {}).ivaProveedor,
+      modo: calc.campos.modo || "margenBruto",
+    };
+    const puerta = Precio.prepararEntrada(entrada);
+    if (!puerta.ok) { setCalc((c) => ({ ...c, resultado: null, errores: puerta.errores })); return; }
+    const r = Calc.cotizar(puerta.valores, negocio);
+    if (!r.ok) { setCalc((c) => ({ ...c, resultado: null, errores: [r.error] })); return; }
+    // El estudio de mercado solo si el usuario dio un precio de referencia.
+    let mercado = null;
+    if (String(calc.campos.precioMercado || "").trim()) {
+      const pm = Precio.parsearMonto(calc.campos.precioMercado);
+      if (!pm.ok) { setCalc((c) => ({ ...c, resultado: null, errores: [pm.motivo] })); return; }
+      mercado = Calc.estudioMercado({
+        precioMercado: pm.valor, costoEfectivo: r.costo.costoEfectivo,
+        margenObjetivo: puerta.valores.objetivo, margenPiso: negocio.margenPiso !== undefined ? negocio.margenPiso : 0.25,
+        ivaVenta: negocio.ivaVenta, retefuente: negocio.retefuente, reteica: negocio.reteica,
+        gastosOperativos: negocio.gastosOperativos === undefined ? null : negocio.gastosOperativos,
+      });
+    }
+    setCalc((c) => ({ ...c, resultado: { ...r, mercado }, errores: [] }));
+  }
+  async function guardarCfgPrecio(nueva) {
+    setCfgPrecio(nueva);
+    try { await storage.set(Precio.claveConfigPrecio(wsId), JSON.stringify(nueva)); setAviso({ tipo: "ok", texto: "Parámetros de precio guardados para " + ws.submarca + "." }); }
+    catch (e) { setAviso({ tipo: "err", texto: "No se pudieron guardar los parámetros (la base no respondió). Siguen valiendo en esta sesión; reintenta en unos segundos." }); }
   }
 
   /* Las dos operaciones que la pieza compartida necesita del mundo exterior.
@@ -1234,6 +1297,11 @@ export default function App({ onSalir }) {
             <nav className="flex gap-1 text-sm ml-1">
               <TabBtn active={vista === "crear"} onClick={() => setVista("crear")} icon={<MessageSquare size={15} />} label="Crear" />
               <TabBtn active={vista === "catalogo"} onClick={() => setVista("catalogo")} icon={<Package size={15} />} label={"Catálogo (" + catalogo.length + ")"} />
+              {/* Segundo consumidor real del motor de planes de la 1b: la
+                  pestaña solo existe del plan Profesional en adelante. */}
+              {puede(planDe(empresaIdDe(ws)).plan, "calculadora") && (
+                <TabBtn active={vista === "calculadora"} onClick={() => setVista("calculadora")} icon={<Hash size={15} />} label="Calculadora" />
+              )}
               <TabBtn active={vista === "negocios"} onClick={() => setVista("negocios")} icon={<Store size={15} />} label="Negocios" />
             </nav>
             <button onClick={cerrarSesion} title="Cerrar sesión"
@@ -1769,6 +1837,141 @@ export default function App({ onSalir }) {
           )}
         </div>
       )}
+
+      {/* ======== VISTA CALCULADORA (vía 1: pestaña autónoma) ======== */}
+      {vista === "calculadora" && puede(planDe(empresaIdDe(ws)).plan, "calculadora") && (() => {
+        const g = cfgPrecio.general || {};
+        const cats = Object.keys(cfgPrecio.categorias || {});
+        const perecedera = Precio.categoriaEsPerecedera(cfgPrecio, calc.campos.categoria);
+        const set = (k, v) => setCalc((c) => ({ ...c, campos: { ...c.campos, [k]: v } }));
+        const inp = { border: "1px solid " + C.line, borderRadius: 8, background: C.white };
+        const r = calc.resultado;
+        const money = (n) => (n === null || n === undefined || isNaN(n) ? "—" : "$ " + Math.round(n).toLocaleString("es-CO"));
+        const porc = (n) => (n === null || n === undefined || isNaN(n) ? "—" : (n * 100).toFixed(1).replace(".", ",") + "%");
+        const sinGastos = g.gastosOperativos === undefined || g.gastosOperativos === "" || g.gastosOperativos === null;
+        return (
+          <div className="p-4 grid gap-4" style={{ gridTemplateColumns: narrow ? "1fr" : "minmax(0,1fr) minmax(0,1.2fr)" }}>
+            <div style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 12 }} className="p-4">
+              <h2 style={{ color: C.navy }} className="font-bold flex items-center gap-2 mb-1"><Hash size={18} />Calculadora de precio</h2>
+              <p style={{ color: C.muted }} className="text-xs mb-3">Escribe las cifras como las escribes normalmente: <b>7.500</b>, <b>$7.500</b> o <b>7500</b>. Los porcentajes, como <b>30</b> o <b>30%</b>.</p>
+
+              <Campo label="Categoría (opcional: precarga sus parámetros)">
+                <input list="cats-precio" value={calc.campos.categoria} onChange={(e) => set("categoria", e.target.value)}
+                  style={inp} className="w-full px-3 py-2 text-sm outline-none" placeholder="PANELES LED" />
+                <datalist id="cats-precio">{cats.map((c) => <option key={c} value={c} />)}</datalist>
+              </Campo>
+              <div className="grid grid-cols-2 gap-3">
+                <Campo label="Costo del proveedor (sin IVA)">
+                  <input value={calc.campos.costoSinIva} onChange={(e) => set("costoSinIva", e.target.value)} style={inp} className="w-full px-3 py-2 text-sm outline-none" placeholder="7.500" />
+                </Campo>
+                <Campo label="Margen objetivo">
+                  <input value={calc.campos.objetivo} onChange={(e) => set("objetivo", e.target.value)} style={inp} className="w-full px-3 py-2 text-sm outline-none" placeholder="30" />
+                </Campo>
+                <Campo label="Flete por unidad (opcional)">
+                  <input value={calc.campos.fleteUnitario} onChange={(e) => set("fleteUnitario", e.target.value)} style={inp} className="w-full px-3 py-2 text-sm outline-none" placeholder="0" />
+                </Campo>
+                <Campo label="Rotación al año (opcional)">
+                  <input value={calc.campos.rotacion} onChange={(e) => set("rotacion", e.target.value)} style={inp} className="w-full px-3 py-2 text-sm outline-none" placeholder="12" />
+                </Campo>
+                {/* La merma SOLO aparece si la categoría está marcada como
+                    perecedera: cero fricción en el resto (Parte 5 de la spec). */}
+                {perecedera && (
+                  <Campo label="Merma (categoría perecedera)">
+                    <input value={calc.campos.merma} onChange={(e) => set("merma", e.target.value)} style={inp} className="w-full px-3 py-2 text-sm outline-none" placeholder="5%" />
+                  </Campo>
+                )}
+                <Campo label="Precio del mercado (opcional)">
+                  <input value={calc.campos.precioMercado} onChange={(e) => set("precioMercado", e.target.value)} style={inp} className="w-full px-3 py-2 text-sm outline-none" placeholder="12.900" />
+                </Campo>
+              </div>
+              <div className="flex flex-wrap gap-2 mt-1">
+                <button onClick={calcular} style={btn(C.navy, C.white)} className="px-4 py-2 text-sm font-semibold flex items-center gap-1 in-hover"><Hash size={14} />Calcular</button>
+                <ToolBtn onClick={() => setCfgAbierta(!cfgAbierta)} icon={<GraduationCap size={13} />} label="Parámetros del negocio" />
+              </div>
+
+              {calc.errores.length > 0 && (
+                <div style={{ background: C.redbg, color: C.red, border: "1px solid " + C.red, borderRadius: 8 }} className="mt-3 p-3 text-xs space-y-1 in-fade">
+                  {calc.errores.map((e, i) => <div key={i} className="flex items-start gap-2"><AlertTriangle size={13} className="mt-0.5 shrink-0" /><span>{e}</span></div>)}
+                </div>
+              )}
+
+              {cfgAbierta && (
+                <div style={{ background: C.paper, border: "1px solid " + C.line, borderRadius: 10 }} className="mt-3 p-3">
+                  <Lbl>Parámetros de {ws.submarca}</Lbl>
+                  <p style={{ color: C.muted }} className="text-[11px] mb-2">
+                    Son de <b>este negocio</b>, no de la empresa: el arriendo, la nómina y la rotación de una ferretería no son los de un punto de eléctricos, aunque tengan el mismo dueño.
+                  </p>
+                  <div className="grid grid-cols-2 gap-2 text-xs">
+                    {[["ivaVenta", "IVA de venta", "19%"], ["margenPiso", "Margen piso", "25%"], ["margenOptimo", "Margen óptimo", "55%"], ["retefuente", "Retefuente", "0%"], ["reteica", "Reteica", "0%"]].map(([k, lbl, ph]) => (
+                      <label key={k} className="block"><span style={{ color: C.muted }}>{lbl}</span>
+                        <input defaultValue={g[k] !== undefined ? g[k] : ""} placeholder={ph} style={inp} className="w-full px-2 py-1 mt-0.5 outline-none"
+                          onBlur={(e) => { const p = Precio.parsearPorcentaje(e.target.value); if (p.ok) guardarCfgPrecio({ ...cfgPrecio, general: { ...g, [k]: p.vacio ? undefined : p.valor } }); else setAviso({ tipo: "err", texto: p.motivo }); }} />
+                      </label>
+                    ))}
+                  </div>
+                  <div className="mt-3">
+                    <label className="block text-xs"><span style={{ color: C.muted }}>Gastos operativos (nómina, arriendo, servicios)</span>
+                      <input defaultValue={g.gastosOperativos !== undefined ? g.gastosOperativos : ""} placeholder="18%" style={inp} className="w-full px-2 py-1 mt-0.5 text-xs outline-none"
+                        onBlur={(e) => { const p = Precio.parsearPorcentaje(e.target.value); if (p.ok) guardarCfgPrecio({ ...cfgPrecio, general: { ...g, gastosOperativos: p.vacio ? undefined : p.valor } }); else setAviso({ tipo: "err", texto: p.motivo }); }} />
+                    </label>
+                    {/* La deuda se dice CON SU RAZÓN: que alguien pueda leerlo
+                        como decisión documentada y no como descuido. */}
+                    <div style={{ background: C.amberbg, color: C.amber, border: "1px solid " + C.amber, borderRadius: 8 }} className="mt-2 p-2 text-[11px] flex items-start gap-2">
+                      <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+                      <span><b>Dato confidencial.</b> Hoy es visible para <b>cualquiera que tenga la contraseña del negocio</b>, porque el acceso es una contraseña de equipo y todavía no existe el rol de administrador contra el cual restringirlo. Se limitará cuando ese rol exista (pendiente 5 del login).</span>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 12 }} className="p-4">
+              {!r && <div style={{ color: C.muted }} className="text-sm text-center py-16">La ficha de precio aparecerá aquí.<br />El número lo calcula el motor del Sistema INEDIT, no una estimación.</div>}
+              {r && (
+                <div className="in-fade">
+                  <div style={{ background: r.decision === "BLOQUEAR" || r.decision === "NO PAGA GASTOS" ? C.redbg : r.decision === "ÓPTIMO" ? C.greenbg : C.cyanbg,
+                    color: r.decision === "BLOQUEAR" || r.decision === "NO PAGA GASTOS" ? C.red : r.decision === "ÓPTIMO" ? C.green : C.cyanD,
+                    border: "1px solid currentColor", borderRadius: 10 }} className="p-3 mb-3">
+                    <div className="text-xs font-bold" style={{ fontFamily: F.mono }}>{r.decision}</div>
+                    <div className="text-xs mt-1">{r.motivo}</div>
+                  </div>
+                  <div className="text-center mb-3">
+                    <div style={{ color: C.muted }} className="text-xs">Precio de venta</div>
+                    <div style={{ color: C.navy, fontFamily: F.mono }} className="text-3xl font-bold">{money(r.precioFinal)}</div>
+                    <div style={{ color: C.muted }} className="text-[11px]">calculado {money(r.precioCalculado)} · la escalera subió {money(r.ajusteCierre)}</div>
+                  </div>
+                  <table className="w-full text-xs">
+                    <tbody>
+                      {[["Costo efectivo", money(r.costo.costoEfectivo)],
+                        ["Margen bruto real", porc(r.real.margenBrutoReal)],
+                        ["Utilidad neta real", sinGastos ? "configura los gastos del negocio para verlo" : porc(r.real.margenNetoReal)],
+                        ["Precio mínimo (piso)", money(r.precios.minimo)],
+                        ["Punto de equilibrio", r.precios.equilibrio === null ? "configura los gastos del negocio para verlo" : money(r.precios.equilibrio)],
+                        ["Descuento máximo", r.descuento.rango.ok ? porc(r.descuento.rango.max) : r.descuento.rango.mensaje],
+                        ["GMROI", r.gmroi ? r.gmroi.toFixed(2).replace(".", ",") + " · " + r.veredictoGmroi : "indica la rotación para verlo"],
+                      ].map(([k, v]) => (
+                        <tr key={k} style={{ borderBottom: "1px solid " + C.line }}>
+                          <td style={{ color: C.muted }} className="py-1.5 pr-2">{k}</td>
+                          <td className="py-1.5 text-right font-medium" style={{ fontFamily: F.mono }}>{v}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {r.mercado && (
+                    <div style={{ background: C.paper, borderRadius: 8 }} className="mt-3 p-2 text-xs">
+                      <Lbl>Contra el mercado</Lbl>
+                      <div style={{ color: r.mercado.puedeIgualar ? C.green : C.red }} className="font-medium">{r.mercado.veredicto}</div>
+                      <div style={{ color: C.muted }} className="mt-1">
+                        Igualando ese precio, tu margen bruto sería <b>{porc(r.mercado.margenBrutoSiIgualas)}</b> y te quedarían <b>{money(r.mercado.utilidadBrutaSiIgualas)}</b> por unidad.
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ======== VISTA NEGOCIOS ======== */}
       {vista === "negocios" && (

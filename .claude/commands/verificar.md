@@ -26,6 +26,7 @@ git diff client/src/App.jsx | grep -E "^[+-].*(RULE_BASE|TÉRMINOS AMBIGUOS|DICC
 | grep de neutralidad | **0 coincidencias** |
 | `.env` rastreado | **nada** (`.env.example` sí va) |
 | `RULE_BASE` | **sin cambios** — es el prefijo cacheado del proxy: tocarlo invalida la caché de prompts |
+| Guardas de fases anteriores | que **sigan vigilando la propiedad**, no una forma que el cambio movió. Si pasan por vacías, se reexpresan |
 
 Si tocaste `client/`, añade `npm run build`.
 Si tocaste `server/`, añade la prueba con la base caída: arrancar con `DATABASE_URL` a un puerto muerto y confirmar que el servidor levanta, que `/api/kv` da **503** (no 500) y que el proceso sobrevive.
