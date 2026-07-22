@@ -1,5 +1,6 @@
 const express = require("express");
 const { registrarUso } = require("../db");
+const { estadoTecho } = require("../techo");
 
 const router = express.Router();
 
@@ -23,7 +24,25 @@ const MAX_TOKENS = 2000;
      cuando el producto difícil lo pide.
    · CONSUMO: cada llamada registra tokens (entrada/salida/caché) con negocio y
      modo, para medir con números si el ajuste de costo funcionó.
+   · TECHO DIARIO (Fase 2b): antes de llamar a la IA se comprueba cuánto lleva
+     gastado hoy la empresa. Pasado el techo del plan -> 429 SIN llamar (el
+     objetivo es no pagar la llamada que se va a rechazar).
    ============================================================================ */
+
+/* ----------------------------------------------------------------------------
+   DÓNDE SE PUEDE LIMITAR DE VERDAD — para no confundir un corte con una guarda.
+
+   El cliente NO envía el lote: envía UNA LÍNEA POR LLAMADA. De ahí que:
+
+   · `lote_max` (líneas por lote) sea SOLO del navegador. El servidor nunca ve
+     "este lote trae 900 líneas", ve 900 peticiones sueltas. Pedirle al cliente
+     que declare el tamaño del lote sería volver a confiar en el cliente, así
+     que el corte de `App.jsx` es EXPERIENCIA DE USUARIO, no una protección de
+     gasto. Nadie debe leerlo como tal.
+
+   · `techo_diario` sí sea una guarda real: cuenta HECHOS ya ocurridos (filas de
+     `uso_ia`), no promesas. Es lo único aquí que efectivamente corta.
+---------------------------------------------------------------------------- */
 
 /* No todos los modelos aceptan 'effort'. En Haiku 4.5 (el del lote) enviarlo
    devuelve 400 y rompería la importación de listas entera. Ante un modelo
@@ -48,10 +67,37 @@ router.post("/", async (req, res) => {
     return res.status(500).json({ error: { message: "Falta ANTHROPIC_API_KEY en el servidor." } });
   }
 
-  const { systemStatic, systemDynamic, messages, mode, escalar, negocio } = req.body || {};
+  const { systemStatic, systemDynamic, messages, mode, escalar, negocio, empresa } = req.body || {};
   if (!Array.isArray(messages)) {
     return res.status(400).json({ error: { message: "Faltan los mensajes." } });
   }
+
+  /* ⚠ IDENTIDAD DE EMPRESA AFIRMADA POR EL CLIENTE.
+     Con el login de Fase 1 (una contraseña de equipo) la sesión no guarda
+     empresa, así que aquí se confía en el `empresa` que manda el navegador.
+     Quien edite la petición puede declararse otra empresa y usar su techo.
+
+     Se acepta porque esto limita COSTO, no acceso: quien ya tiene la
+     contraseña compartida puede gastar de todos modos, y el techo sigue
+     frenando el caso que de verdad ocurre —el bucle disparado, el archivo
+     subido dos veces, la pestaña olvidada procesando—. Lo que NO se acepta es
+     que el cliente declare su PLAN: eso se lee de la base (ver techo.js).
+
+     Se cierra cuando exista req.session.user.empresa.
+     Ver docs/registros/Pendientes_Login_Empresa_Fase2.md */
+  const techo = await estadoTecho(empresa);
+  if (techo.ok && techo.excedido) {
+    return res.status(429).json({
+      error: { message: "Se alcanzó el límite de " + techo.techo + " productos por día del plan " + techo.plan + ". Vuelve mañana o cambia de plan." },
+      techo: { usadas: techo.usadas, techo: techo.techo, plan: techo.plan },
+    });
+  }
+  /* FALLA ABIERTO EN LA MEDICIÓN, a propósito, y con la asimetría escrita:
+     el PLAN falla cerrado (desconocido -> Básico) pero el CONTEO falla abierto
+     (si la base está despertando, se deja pasar y se avisa en el log). Negarle
+     el producto a todo el mundo porque el contador está dormido es peor que el
+     pequeño sobrepaso que esto permite: es una guarda de costo, no un control
+     de acceso. Que nadie lo "arregle" a 500 sin entender esta frase. */
 
   const esLote = mode === "lote";
   const modelo = esLote
@@ -90,6 +136,10 @@ router.post("/", async (req, res) => {
     if (r.ok && data && data.usage) {
       registrarUso({
         negocio: negocio || "(sin negocio)",
+        // La empresa se graba TAL CUAL era en esta llamada y no se reescribe
+        // nunca: es lo que hace que mover un negocio de empresa no arrastre su
+        // consumo pasado. Ver contarUsoHoy() en db.js.
+        empresa: empresa || null,
         modo: esLote ? "lote" : "interactivo",
         modelo,
         escalado: !!escalar,

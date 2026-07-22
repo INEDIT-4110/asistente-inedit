@@ -8,6 +8,7 @@ const { ensureDB } = require("./db");
 const { router: authRouter, requireSession } = require("./routes/auth");
 const kvRouter = require("./routes/kv");
 const asistenteRouter = require("./routes/asistente");
+const usoRouter = require("./routes/uso");
 
 const app = express();
 
@@ -43,6 +44,7 @@ app.use("/api", authRouter);
 app.use("/api", requireSession);
 app.use("/api/kv", kvRouter);
 app.use("/api/asistente", asistenteRouter);
+app.use("/api/uso", usoRouter);
 
 // En producción, servir el build estático de React (client/dist).
 const distDir = path.join(__dirname, "..", "client", "dist");

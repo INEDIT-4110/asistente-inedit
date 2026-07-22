@@ -4,9 +4,9 @@ import { Send, Plus, Pencil, Trash2, Check, X, ChevronDown, ChevronRight,
   MessageSquare, Package, Building2, Upload, Download, Link2, AlertTriangle,
   ListPlus, Brain, Store, PlayCircle, RotateCcw, Search, ShieldCheck,
   ClipboardList, GraduationCap, Layers, Hash, LogOut } from "lucide-react";
-import { storage } from "./lib/storage.js";
+import { storage, usoDeHoy } from "./lib/storage.js";
 import { llamadaAPI } from "./lib/asistente.js";
-import { PLANES, PLAN_POR_DEFECTO, PREFIJO_PLANES, clavePlan, normalizarPlan, slugEmpresa, puede } from "./lib/planes.js";
+import { PLANES, PLAN_POR_DEFECTO, PREFIJO_PLANES, clavePlan, normalizarPlan, slugEmpresa, puede, limite } from "./lib/planes.js";
 import * as Plantillas from "./lib/plantillas.js";
 import { revisar, indicesAExcluir, tiposExcluiblesPorDefecto, TIPOS } from "./lib/prevuelo.js";
 
@@ -56,6 +56,17 @@ const F = {
 /* `empresaId` es el identificador ESTABLE de la empresa (ver lib/planes.js).
    `owner` es solo el nombre visible y se puede renombrar sin arrastrar nada:
    el plan y la agrupación cuelgan del id, no del texto. */
+
+/* La empresa de un negocio, en UN solo sitio. Los negocios creados antes de la
+   Fase 1b no traen `empresaId` y hay que derivarlo del nombre; ese "o si no"
+   estaba repetido en cuatro puntos, y a partir de ahora el mismo valor decide
+   el plan, el tope del lote Y el techo que cobra el servidor. Cuatro copias de
+   una regla de identidad es exactamente como se cuela un negocio que paga
+   contra una empresa y consume contra otra. */
+function empresaIdDe(ws) {
+  return (ws && ws.empresaId) || slugEmpresa((ws && ws.owner) || "");
+}
+
 const DEFAULT_WS = [
   { id: "inedit-electricos", empresaId: "inedit", owner: "INEDIT", submarca: "Eléctricos INEDIT", tipo: "Submarca",
     contexto: "Negocio de productos ELÉCTRICOS. El diccionario y los sinónimos base de abajo pertenecen a este negocio." },
@@ -259,7 +270,7 @@ async function llamarAsistente(historial, ws, catalogo, aprendizaje, modoLote) {
     conocimientoNegocio(catalogo, aprendizaje);
   if (modoLote) systemDynamic += "\n\nMODO LOTE ACTIVO: estás procesando una lista. Construye el producto con los datos dados; minimiza preguntas: usa estado 'pregunta' SOLO si es imposible construir sin ese dato (ambigüedad real). Las dudas menores van en 'propuestas'.";
   const mode = modoLote ? "lote" : "interactivo";
-  const texto1 = await llamadaAPI(systemStatic, systemDynamic, historial, mode, { negocio: ws.id });
+  const texto1 = await llamadaAPI(systemStatic, systemDynamic, historial, mode, { negocio: ws.id, empresa: empresaIdDe(ws) });
   let parsed = extraerJSON(texto1);
 
   /* ESCALADO (ítems 4-5): de normal se pide esfuerzo BAJO, que es barato. Si la
@@ -272,7 +283,7 @@ async function llamarAsistente(historial, ws, catalogo, aprendizaje, modoLote) {
       : "Tu última respuesta no fue un JSON válido. Responde ÚNICAMENTE el objeto JSON según el contrato de SALIDA, sin ningún texto adicional.";
     const reintento = [...historial, { role: "assistant", content: texto1 || "(vacío)" },
       { role: "user", content: queja }];
-    const texto2 = await llamadaAPI(systemStatic, systemDynamic, reintento, mode, { negocio: ws.id, escalar: true });
+    const texto2 = await llamadaAPI(systemStatic, systemDynamic, reintento, mode, { negocio: ws.id, empresa: empresaIdDe(ws), escalar: true });
     const parsed2 = extraerJSON(texto2);
     // Nos quedamos con el segundo solo si mejora; si no, con lo que hubiera.
     if (respuestaSuficiente(parsed2) || !parsed) parsed = parsed2 || parsed;
@@ -504,11 +515,17 @@ export default function App({ onSalir }) {
   async function registrarAprendizaje(id, prod, props, apActual) {
     const base = apActual || aprendizaje;
     const nuevoDict = {}, nuevoSin = {};
-    for (const p of (props || [])) {
+    /* `|| []` no basta: si la IA devuelve `propuestas` como OBJETO en vez de
+       lista —cosa que un modelo puede hacer perfectamente—, `{}` es un valor
+       verdadero y `for...of` lanza "no es iterable". Ese fallo se propagaba al
+       bucle del lote y marcaba como error una línea YA guardada. Se exige lista
+       de verdad; lo que no sea lista, se ignora. */
+    for (const p of (Array.isArray(props) ? props : [])) {
       const m = String(p).match(/abreviatura[^:]*:\s*([A-ZÑ0-9]{1,4})\s*=\s*([A-ZÁÉÍÓÚÑ0-9 ]{2,40})/i);
       if (m) { const cod = m[1].toUpperCase(), pal = m[2].trim().toUpperCase(); if (pal && !base.dict[pal]) nuevoDict[pal] = cod; }
     }
-    for (const s of ((prod && prod.sinonimosDetectados) || [])) {
+    const sinDetectados = (prod && prod.sinonimosDetectados) || [];
+    for (const s of (Array.isArray(sinDetectados) ? sinDetectados : [])) {
       if (s && s.entrada && s.canonico) { const e = String(s.entrada).toUpperCase(); if (!base.sin[e]) nuevoSin[e] = String(s.canonico).toUpperCase(); }
     }
     const hayDict = Object.keys(nuevoDict).length > 0;
@@ -745,7 +762,7 @@ export default function App({ onSalir }) {
   /* La plantilla con columnas de precio solo se entrega si el plan de la empresa
      incluye la calculadora. Primer consumidor real del motor de la Fase 1b. */
   function descargarPlantillaIA() {
-    const conPrecio = puede(planDe(ws.empresaId || slugEmpresa(ws.owner)).plan, "plantilla_precio");
+    const conPrecio = puede(planDe(empresaIdDe(ws)).plan, "plantilla_precio");
     const cols = Plantillas.columnasDe(conPrecio);
     descargarLibro("Plantilla_lista_IA_" + ws.submarca.replace(/\s+/g, "_") + ".xlsx", [
       { nombre: Plantillas.HOJA_INSTRUCCIONES, aoa: Plantillas.instrucciones(conPrecio) },
@@ -785,7 +802,15 @@ export default function App({ onSalir }) {
     setLote((prev) => ({ ...prev, revision: { resultado, excluir: tiposExcluiblesPorDefecto(resultado) } }));
   }
   async function procesarLote() {
-    const LIM = 80; // los topes reales por plan llegan en la Fase 2b
+    const plan = planDe(empresaIdDe(ws)).plan;
+    /* TOPE DE LÍNEAS: sale del plan, ya no de un 80 escrito a mano.
+       ⚠ Esto es EXPERIENCIA DE USUARIO, no una protección de gasto. El
+       servidor no puede aplicarlo —recibe una llamada por línea, nunca ve el
+       lote entero—, así que quien abra las herramientas de desarrollo se lo
+       salta. Lo que de verdad corta el gasto es el techo diario, que el
+       servidor sí comprueba contra hechos ya ocurridos. No confundir uno con
+       otro: ver el comentario largo en server/routes/asistente.js. */
+    const LIM = limite(plan, "lote_max");
     /* Se parte de la lista unificada (texto + Excel) y se quitan las filas que
        el pre-vuelo marcó para excluir. Sin pre-vuelo no se procesa nada. */
     let filas = filasDelLote();
@@ -819,7 +844,23 @@ export default function App({ onSalir }) {
     /* Excluirlo todo dejaba la lista vacía y el botón no hacía nada, sin decir
        por qué. Un no-op mudo se lee como que la app se colgó. */
     if (!lineas.length) { setAviso({ tipo: "err", texto: "No queda ninguna fila: la revisión las excluyó todas. Desmarca algún grupo abajo para procesarlas." }); return; }
-    if (lineas.length > LIM) { lineas = lineas.slice(0, LIM); setAviso({ tipo: "err", texto: "Se procesarán las primeras " + LIM + " líneas." }); }
+    let recorte = 0;
+    if (lineas.length > LIM) { recorte = lineas.length - LIM; lineas = lineas.slice(0, LIM); }
+
+    /* AVISO PREVIO DEL TECHO. Se consulta ANTES de gastar: descubrir a mitad de
+       un lote de 300 que la cuota se acabó en la línea 40 es la peor forma de
+       enterarse. Si el servidor no pudo medir, se dice exactamente eso — nunca
+       se muestra un número de "restantes" que nadie verificó. */
+    const uso = await usoDeHoy(empresaIdDe(ws));
+    const partes = [];
+    if (recorte) partes.push("Tu plan " + PLANES[plan].nombre + " procesa hasta " + LIM + " líneas por lote: quedan " + recorte + " fuera de esta tanda.");
+    if (uso.ok && uso.restantes < lineas.length) {
+      partes.push("Hoy te quedan " + uso.restantes + " de " + uso.techo + " productos y vas a procesar " + lineas.length + ": el lote se detendrá al llegar al techo.");
+    } else if (!uso.ok) {
+      partes.push("No pude verificar tu consumo de hoy, así que no sé cuánta cuota te queda.");
+    }
+    if (partes.length) setAviso({ tipo: "err", texto: partes.join(" ") });
+
     setLote((prev) => ({ ...prev, procesando: true, progreso: { done: 0, total: lineas.length }, resultados: { ok: [], pendientes: [], errores: [] } }));
     let base = [...catalogo];
     /* El aprendizaje se encadena DENTRO del lote: sin esto, cada producto
@@ -848,14 +889,44 @@ export default function App({ onSalir }) {
               res.errores.push({ linea, motivo: "No se pudo guardar (la base no respondió). Reintenta esta línea." });
             } else {
               base = [item, ...base]; res.ok.push({ linea, item, avisos: avisos.length });
-              const reg = await registrarAprendizaje(wsId, r.producto, r.propuestas, apLote);
-              apLote = reg.aprendizaje; // el siguiente producto ya conoce lo aprendido
+              /* El aprendizaje va DESPUÉS de contar el producto como guardado,
+                 y por eso su fallo no puede tumbar la línea: el producto ya
+                 está escrito. Sin este try, cualquier excepción aquí caía en el
+                 catch de abajo y la MISMA línea aparecía a la vez en «✓
+                 guardados» y en «✕ error» — un resumen que se contradice a sí
+                 mismo. Aprender es secundario; guardar ya ocurrió. */
+              try {
+                const reg = await registrarAprendizaje(wsId, r.producto, r.propuestas, apLote);
+                apLote = reg.aprendizaje; // el siguiente producto ya conoce lo aprendido
+              } catch (e3) {
+                console.warn("[INEDIT] No se pudo registrar el aprendizaje de esta línea:", e3 && e3.message);
+              }
             }
           } else res.errores.push({ linea, motivo: v.errores[0] });
         } else if (r && r.estado === "pregunta") {
           res.pendientes.push({ linea, pregunta: r.mensaje || "Necesito un dato más.", opciones: Array.isArray(r.opciones) ? r.opciones : [], resp: r });
         } else res.errores.push({ linea, motivo: "No se pudo estructurar la respuesta." });
-      } catch (e) { res.errores.push({ linea, motivo: "Error de conexión." }); }
+      } catch (e) {
+        /* TECHO ALCANZADO: se PARA el lote. Seguir el bucle solo conseguiría
+           300 líneas marcadas como "error de conexión" y 300 peticiones
+           inútiles contra una puerta que ya dijo que no. Se corta, se dice
+           cuántas quedaron sin tocar, y se sale.
+           (Retomarlas mañana es la Fase 2b-resistencia; aquí solo se garantiza
+           que no se insiste.) */
+        if (e && e.status === 429) {
+          const t = e.techo || {};
+          const sinTocar = lineas.length - i;
+          setLote((prev) => ({ ...prev, progreso: { done: i, total: lineas.length },
+            resultados: { ok: [...res.ok], pendientes: [...res.pendientes], errores: [...res.errores] }, procesando: false }));
+          setCatalogo(base);
+          setAviso({ tipo: "err", texto: "Se detuvo el lote: alcanzaste el límite de "
+            + (t.techo || "tu plan") + " productos por día"
+            + (t.plan ? " del plan " + (PLANES[t.plan] ? PLANES[t.plan].nombre : t.plan) : "")
+            + ". Se guardaron " + res.ok.length + " y quedaron " + sinTocar + " sin procesar. Vuelve mañana o cambia de plan." });
+          return;
+        }
+        res.errores.push({ linea, motivo: "Error de conexión." });
+      }
       setLote((prev) => ({ ...prev, progreso: { done: i + 1, total: lineas.length },
         resultados: { ok: [...res.ok], pendientes: [...res.pendientes], errores: [...res.errores] } }));
     }
@@ -886,7 +957,7 @@ export default function App({ onSalir }) {
      negocio del grupo (el canónico). */
   const empresas = {};
   workspaces.forEach((w) => {
-    const eid = w.empresaId || slugEmpresa(w.owner);
+    const eid = empresaIdDe(w);
     (empresas[eid] = empresas[eid] || []).push(w);
   });
   const nombreEmpresa = (eid) => ((empresas[eid] && empresas[eid][0] && empresas[eid][0].owner) || eid);

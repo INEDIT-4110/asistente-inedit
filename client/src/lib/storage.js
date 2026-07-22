@@ -82,3 +82,19 @@ export const storage = {
     return { ok: true };
   },
 };
+
+/* Consumo de IA de hoy para una empresa -> { ok, plan, techo, usadas, restantes }
+   o { ok:false, motivo } si el servidor no pudo medirlo.
+
+   Nunca lanza: es un AVISO previo, no una operación del usuario. Si la red o la
+   base fallan se devuelve `no_verificable` y la interfaz lo dice; jamás se
+   fabrica un número de "restantes" que el usuario tomaría por bueno. */
+export async function usoDeHoy(empresaId) {
+  try {
+    const res = await fetch("/api/uso/hoy?empresa=" + encodeURIComponent(empresaId), { credentials: "include" });
+    if (!res.ok) return { ok: false, motivo: "no_verificable" };
+    return await res.json();
+  } catch (e) {
+    return { ok: false, motivo: "no_verificable" };
+  }
+}

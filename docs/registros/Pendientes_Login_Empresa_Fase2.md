@@ -47,6 +47,21 @@ El `empresaId` se deriva del nombre de la empresa. Es **deliberado y correcto pa
 
 ---
 
+## 4 · La identidad de empresa del techo diario la afirma el cliente
+
+**Dónde:** `server/routes/asistente.js` — el campo `empresa` del cuerpo de la petición; consumido por `server/techo.js`.
+**Introducido en:** Fase 2b-límites (techo diario).
+
+El techo se cobra por empresa, pero la sesión no guarda ninguna: el `empresaId` llega en el cuerpo que manda el navegador. Quien edite la petición puede declararse otra empresa y gastar contra su cuota.
+
+**Por qué se acepta hoy:** esto limita **costo**, no acceso. Con la contraseña de equipo compartida, quien ya entró puede gastar de todas formas cambiando de negocio en la interfaz; no hay privilegio nuevo que ganar. Y el techo sigue cumpliendo su función real, que no es defenderse de un atacante sino del **accidente**: el bucle disparado, el archivo subido dos veces, la pestaña olvidada procesando.
+
+**Lo que sí está cerrado:** el **plan** NO se acepta del cliente. `techo.js` lo lee de `kv` (`config:plan:{empresaId}`) y falla cerrado a Básico. Si el plan viniera en la petición, el techo sería puramente decorativo.
+
+**Qué hacer en Fase 2:** tomar la empresa de `req.session.user.empresa` y dejar de leerla del cuerpo. Es un cambio de una línea en `routes/asistente.js` más el borrado del aviso que lo acompaña.
+
+---
+
 ## Al cerrar cada uno
 
 Táchalo aquí y anótalo en el Registro de Mejoras de la versión correspondiente. Si un pendiente deja de aplicar porque el diseño cambió, **dilo explícitamente** en vez de borrarlo en silencio.
