@@ -111,11 +111,18 @@ export const HOJAS_REPORTE = ["GUARDADOS", "PENDIENTES", "ERRORES"];
 export function hojasDelReporte(estado) {
   return [
     {
+      /* PRECIO y ESTADO_PRECIO se añaden aquí, y no en una consulta aparte,
+         porque este reporte existe para revisar el lote DE UN VISTAZO: obligar
+         a cruzarlo con otra fuente lo haría inútil para lo que se creó.
+         ESTADO_PRECIO dice por qué falta cuando falta — «sin margen» y «sin
+         costo» no son lo mismo, y ninguno es un fallo del producto. */
       nombre: "GUARDADOS",
-      header: ["LINEA", "NOMBRE", "REFERENCIA", "AVISOS_DE_FORMATO"],
+      header: ["LINEA", "NOMBRE", "REFERENCIA", "AVISOS_DE_FORMATO", "PRECIO", "ESTADO_PRECIO"],
       filas: (estado.guardados || []).map((g) => ({
         LINEA: g.linea || "", NOMBRE: g.nombre || "", REFERENCIA: g.referencia || "",
         AVISOS_DE_FORMATO: g.avisos || 0,
+        PRECIO: g.precio !== undefined && g.precio !== null ? g.precio : "",
+        ESTADO_PRECIO: g.estadoPrecio || "",
       })),
     },
     {

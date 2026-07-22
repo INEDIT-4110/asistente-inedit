@@ -411,6 +411,8 @@ export default function App({ onSalir }) {
   const [cfgPrecio, setCfgPrecio] = useState(Precio.configVacia());
   const [calc, setCalc] = useState({ campos: { costoSinIva: "", objetivo: "", categoria: "", fleteUnitario: "", merma: "", rotacion: "", precioMercado: "" }, resultado: null, errores: [] });
   const [cfgAbierta, setCfgAbierta] = useState(false);
+  const [ofrecerPrecio, setOfrecerPrecio] = useState(null); // { id, nombre, categoria } tras guardar
+  const [precios, setPrecios] = useState({});               // idProducto -> registro de precio
   const scrollRef = useRef(null);
   const fileRef = useRef(null);
   const fileLoteRef = useRef(null);
@@ -510,6 +512,16 @@ export default function App({ onSalir }) {
       const g = await storage.get(Precio.claveConfigPrecio(id));
       setCfgPrecio(g && g.value ? JSON.parse(g.value) : Precio.configVacia());
     } catch (e) { setCfgPrecio(Precio.configVacia()); }
+    /* Los precios viven en SU propia clave, así que se leen aparte del catálogo.
+       Si esta lectura falla, el catálogo se ve igual: simplemente no hay
+       precios que mostrar. Un producto nunca depende de que su precio cargue. */
+    try {
+      const filasP = await storage.listFull(Precio.PREFIJO_PRECIOS(id));
+      const mapa = {};
+      for (const f of filasP) if (f.valor && f.valor.idProducto) mapa[f.valor.idProducto] = f.valor;
+      setPrecios(mapa);
+    } catch (e) { setPrecios({}); }
+    setOfrecerPrecio(null);
     setCalc((c) => ({ ...c, resultado: null, errores: [] }));
 
     /* Lote a medio procesar: se OFRECE retomar, nunca se retoma solo. Reanudar
@@ -605,6 +617,76 @@ export default function App({ onSalir }) {
     if (onSalir) onSalir();
   }
 
+  /* ==========================================================================
+     VÍA 3 — el precio en el chat.
+     --------------------------------------------------------------------------
+     RULE_BASE define el contrato de salida de la IA y NO tiene campos de
+     precio. Está congelado por CLAUDE.md y además es el PREFIJO CACHEADO del
+     proxy: añadirle campos rompería el estándar y, de paso, invalidaría la
+     caché de prompts de TODAS las llamadas del sistema. Así que esto no es una
+     variante del flujo de producto: es una intención aparte, con su propio
+     bloque estático —unos 200 tokens en vez de 4.700— cuya única tarea es
+     EXTRAER datos.
+
+     La IA conversa; el módulo calcula. La IA nunca produce el número: devuelve
+     los datos, pasan por la misma puerta de precio.js y el precio lo da
+     `cotizar`. Es el mismo principio que el validador determinístico.
+     ========================================================================== */
+  const PROMPT_PRECIO = "Eres un extractor de datos para una calculadora de precios de una ferretería colombiana. "
+    + "Lee el mensaje y devuelve SOLO un objeto JSON, sin markdown ni texto fuera:\n"
+    + '{ "estado":"ok"|"falta", "mensaje":"qué dato falta, en una frase", "datos":{ "costoSinIva":"", "objetivo":"", "categoria":"", "fleteUnitario":"", "merma":"", "rotacion":"" } }\n'
+    + "Copia las cifras TAL CUAL las escribió el usuario, sin reformatear: si escribió 7.500, pon \"7.500\". "
+    + "'objetivo' es el margen que pide (30, 30%, o lo que diga). NO calcules ningún precio: solo extraes. "
+    + "Usa estado 'falta' si no hay costo o no hay margen, e indica cuál falta en 'mensaje'.";
+
+  async function responderPrecioEnChat(texto, chatActual) {
+    let datos = null;
+    try {
+      const crudo = await llamadaAPI(PROMPT_PRECIO, "\n\nNEGOCIO: " + ws.submarca, [{ role: "user", content: texto }],
+        "interactivo", { negocio: ws.id, empresa: empresaIdDe(ws) });
+      datos = extraerJSON(crudo);
+    } catch (e) {
+      if (e && e.status === 429) {
+        setChat([...chatActual, { from: "asistente", text: "Se acabó tu cuota de hoy, así que no puedo calcular ese precio. Puedes usar la pestaña Calculadora, que no gasta créditos.", opciones: [] }]);
+        return true;
+      }
+      return false; // problema de red: que lo intente el flujo normal
+    }
+    if (!datos || !datos.datos) return false;
+    if (datos.estado === "falta") {
+      setChat([...chatActual, { from: "asistente", text: datos.mensaje || "Me falta un dato para calcular el precio: ¿cuánto te costó y con qué margen quieres venderlo?", opciones: [] }]);
+      return true;
+    }
+    /* MISMA PUERTA que la pestaña y que el lote. La IA no se salta la
+       validación de unidades solo por venir de otro camino. */
+    const cat = datos.datos.categoria || "";
+    const margen = Precio.resolverMargen(cfgPrecio, cat, datos.datos.objetivo);
+    const puerta = Precio.prepararEntrada({
+      costoSinIva: datos.datos.costoSinIva,
+      objetivo: margen.ok ? margen.valor : "",
+      fleteUnitario: datos.datos.fleteUnitario,
+      merma: Precio.categoriaEsPerecedera(cfgPrecio, cat) ? datos.datos.merma : "",
+      rotacion: datos.datos.rotacion,
+      ...Precio.parametrosDeNegocio(cfgPrecio, cat),
+    });
+    if (!puerta.ok) {
+      setChat([...chatActual, { from: "asistente", text: puerta.errores.join(" "), opciones: [] }]);
+      return true;
+    }
+    const r = Calc.cotizar(puerta.valores, Precio.parametrosDeNegocio(cfgPrecio, cat));
+    if (!r.ok) { setChat([...chatActual, { from: "asistente", text: r.error, opciones: [] }]); return true; }
+    /* La respuesta la arma la APP con la salida del motor, no la IA. */
+    const money = (n) => "$ " + Math.round(n).toLocaleString("es-CO");
+    const pct = (n) => (n * 100).toFixed(1).replace(".", ",") + "%";
+    setChat([...chatActual, { from: "asistente", opciones: [], text:
+      "Precio de venta: " + money(r.precioFinal) + " (" + r.decision + ")."
+      + " Costo efectivo " + money(r.costo.costoEfectivo) + ", margen bruto real " + pct(r.real.margenBrutoReal) + "."
+      + (r.real.margenNetoReal !== undefined ? " Utilidad neta real " + pct(r.real.margenNetoReal) + "." : "")
+      + (r.precios.minimo ? " No lo vendas por debajo de " + money(r.precios.minimo) + "." : "")
+      + " " + r.motivo }]);
+    return true;
+  }
+
   async function enviar(texto) {
     const t = (texto !== undefined ? texto : input).trim();
     if (!t || loading) return;
@@ -613,6 +695,16 @@ export default function App({ onSalir }) {
     setChat(cu);
     const hist = [...messages, { role: "user", content: t }];
     setMessages(hist); setLoading(true);
+
+    /* VÍA 3 — precio en el chat. Se decide ANTES de gastar, con una función
+       pura sobre el texto: pagar una llamada para descubrir de qué hablaba el
+       usuario es justo lo que llevamos cuatro fases evitando. */
+    if (Precio.pareceConsultaDePrecio(t) && puede(planDe(empresaIdDe(ws)).plan, "calculadora_chat")) {
+      const hecho = await responderPrecioEnChat(t, cu);
+      if (hecho) { setLoading(false); return; }
+      // Si no se pudo tratar como precio, sigue por el flujo normal de producto.
+    }
+
     try {
       const resp = await llamarAsistente(hist, ws, catalogo, aprendizaje, false);
       if (!resp) {
@@ -679,6 +771,33 @@ export default function App({ onSalir }) {
     }
     setCalc((c) => ({ ...c, resultado: { ...r, mercado }, errores: [] }));
   }
+  /* Guarda el precio de un producto YA guardado. Es una escritura APARTE, con
+     resultado propio: el producto y el precio son dos hechos y los dos se
+     cuentan ciertos. Nunca se dice «no se pudo guardar el producto» porque
+     falló el precio — sería la cuarta repetición del patrón que esta tanda
+     lleva cuatro fases cerrando. */
+  async function ponerPrecio(idProducto, ficha) {
+    const r = await Precio.guardarPrecio({ wsId, idProducto, ficha, escribir: escribirProducto });
+    if (r.guardado) setPrecios((p) => ({ ...p, [idProducto]: r.registro }));
+    return r;
+  }
+  async function guardarPrecioDesdeCalculadora() {
+    if (!ofrecerPrecio || !calc.resultado) return;
+    const r = await ponerPrecio(ofrecerPrecio.id, calc.resultado);
+    setAviso({ tipo: r.guardado ? "ok" : "err", texto: r.guardado
+      ? "Precio guardado para " + ofrecerPrecio.nombre + ": $ " + Math.round(calc.resultado.precioFinal).toLocaleString("es-CO") + "."
+      : r.motivo });
+    if (r.guardado) setOfrecerPrecio(null);
+  }
+  /* Vía 2: abre la calculadora con la categoría y el nombre precargados. */
+  function calcularPrecioDe(prod) {
+    setOfrecerPrecio({ id: prod.id, nombre: prod.nombre, categoria: prod.categoria });
+    const catConf = (cfgPrecio.categorias || {})[String(prod.categoria || "").toUpperCase()] || {};
+    setCalc({ campos: { costoSinIva: "", objetivo: catConf.margenObjetivo !== undefined ? String(catConf.margenObjetivo) : "",
+      categoria: prod.categoria || "", fleteUnitario: "", merma: "", rotacion: "", precioMercado: "" }, resultado: null, errores: [] });
+    setVista("calculadora");
+  }
+
   async function guardarCfgPrecio(nueva) {
     setCfgPrecio(nueva);
     try { await storage.set(Precio.claveConfigPrecio(wsId), JSON.stringify(nueva)); setAviso({ tipo: "ok", texto: "Parámetros de precio guardados para " + ws.submarca + "." }); }
@@ -706,6 +825,12 @@ export default function App({ onSalir }) {
     });
     if (!r.guardado) { setAviso({ tipo: "err", texto: r.motivo }); return; }
     setCatalogo([r.item, ...catalogo]);
+    /* Vía 2: se ofrece calcular el precio SOLO tras un guardado exitoso — no se
+       ofrece ponerle precio a algo que no se guardó — y solo si el plan incluye
+       la calculadora. El ofrecimiento no escribe nada por su cuenta. */
+    if (puede(planDe(empresaIdDe(ws)).plan, "calculadora")) {
+      setOfrecerPrecio({ id: r.item.id, nombre: r.item.nombre, categoria: r.item.categoria });
+    }
     setAviso({ tipo: "ok", texto: "Guardado en " + ws.submarca + ": " + r.item.nombre + " (" + r.item.referencia + ")."
       + (r.aprendio ? (r.aprendizajeGuardado
           ? " El negocio aprendió nuevas abreviaturas/sinónimos."
@@ -735,6 +860,12 @@ export default function App({ onSalir }) {
   async function eliminar(id) {
     try {
       await storage.delete(claveProducto(wsId, id));
+      /* El precio vive en su propia clave, así que hay que borrarlo aparte o
+         quedan huérfanos que nadie vuelve a mirar y que engordan cada lectura
+         por prefijo. Va DESPUÉS y aislado: si falla, el producto ya se borró y
+         eso es lo que hay que reportar — no se niega un borrado que sí ocurrió. */
+      try { await storage.delete(Precio.clavePrecio(wsId, id)); } catch (e) { /* huérfano tolerable */ }
+      setPrecios((p) => { const q = { ...p }; delete q[id]; return q; });
       setCatalogo(catalogo.filter((p) => p.id !== id)); setDelId(null);
       setAviso({ tipo: "ok", texto: "Producto eliminado." });
     } catch (e) {
@@ -1005,12 +1136,17 @@ export default function App({ onSalir }) {
 
     const fuera = indicesAExcluir(lote.revision.resultado, lote.revision.excluir);
     filas = filas.filter((_, i) => !fuera.has(i));
-    let lineas = filas.map((f) => f.descripcion).filter(Boolean);
+    /* Las líneas y sus datos de precio se construyen EN LA MISMA PASADA para
+       que los índices no se desalineen: filtrar por separado dejaría el precio
+       de la fila 7 pegado a la descripción de la 8. */
+    const conDesc = filas.filter((f) => f.descripcion);
+    let lineas = conDesc.map((f) => f.descripcion);
+    let datosFila = conDesc.map((f) => ({ categoria: f.categoria || "", precio: f.precio || {} }));
     /* Excluirlo todo dejaba la lista vacía y el botón no hacía nada, sin decir
        por qué. Un no-op mudo se lee como que la app se colgó. */
     if (!lineas.length) { setAviso({ tipo: "err", texto: "No queda ninguna fila: la revisión las excluyó todas. Desmarca algún grupo abajo para procesarlas." }); return; }
     let recorte = 0;
-    if (lineas.length > LIM) { recorte = lineas.length - LIM; lineas = lineas.slice(0, LIM); }
+    if (lineas.length > LIM) { recorte = lineas.length - LIM; lineas = lineas.slice(0, LIM); datosFila = datosFila.slice(0, LIM); }
 
     /* AVISO PREVIO DEL TECHO. Se consulta ANTES de gastar: descubrir a mitad de
        un lote de 300 que la cuota se acabó en la línea 40 es la peor forma de
@@ -1027,6 +1163,7 @@ export default function App({ onSalir }) {
     if (partes.length) setAviso({ tipo: "err", texto: partes.join(" ") });
 
     const estado = Lote.estadoNuevo(lineas);
+    estado.datosFila = datosFila;   // costo/margen/categoría de la plantilla, por índice
     await correrLote(estado, Lote.indicesPorProcesar(estado, false));
   }
 
@@ -1118,8 +1255,59 @@ export default function App({ onSalir }) {
                  falla el aprendizaje, el progreso o el latido, la línea sigue
                  hecha y retomar no la reprocesa ni la vuelve a cobrar. */
               estado.hechas.push(i);
-              estado.guardados.push({ i, linea, nombre: g.item.nombre, referencia: g.item.referencia, avisos: g.avisos });
+              const reg = { i, linea, nombre: g.item.nombre, referencia: g.item.referencia, avisos: g.avisos };
+              estado.guardados.push(reg);
               seguidos = 0;
+              /* PRECIO DE LA FILA — local, sin gastar un token: la matemática es
+                 pura. Va DESPUÉS de que la línea ya está en `hechas`, y nada de
+                 lo que pase aquí la mueve de ahí: si el precio falla, el
+                 producto sigue guardado y contado. Solo cambia `estadoPrecio`.
+                 Es la cuarta vez que este patrón aparece y la cuarta vez que se
+                 aísla — aquí, además, por diseño de datos: el precio va a su
+                 propia clave y jamás toca el JSON del producto. */
+              /* TRY PROPIO, y no por cortesía: sin él, este bloque vive dentro
+                 del `try` del bucle, así que una excepción en la normalización
+                 o en el motor caería en su `catch` y la MISMA línea saldría a
+                 la vez en «guardados» y en «error» — exactamente el bug que se
+                 cerró en 2b-límites, resucitado en un sitio nuevo. Lo detectó
+                 la guarda de estructura antes de que llegara a producción. */
+              try {
+                const dat = (estado.datosFila || [])[i] || { categoria: "", precio: {} };
+                const catFila = dat.categoria || g.item.categoria || "";
+                if (!String(dat.precio.costoSinIva || "").trim()) {
+                  reg.estadoPrecio = Precio.SIN_COSTO;
+                } else {
+                  const m = Precio.resolverMargen(cfgPrecio, catFila, dat.precio.margenObjetivo);
+                  if (!m.ok) {
+                    reg.estadoPrecio = Precio.SIN_MARGEN;
+                  } else {
+                    const puerta = Precio.prepararEntrada({
+                      costoSinIva: dat.precio.costoSinIva, objetivo: m.valor,
+                      fleteUnitario: dat.precio.fleteUnitario,
+                      merma: Precio.categoriaEsPerecedera(cfgPrecio, catFila) ? dat.precio.merma : "",
+                      ivaProveedor: dat.precio.ivaProveedor,
+                      ...Precio.parametrosDeNegocio(cfgPrecio, catFila),
+                    });
+                    if (!puerta.ok) {
+                      reg.estadoPrecio = Precio.SIN_MARGEN;
+                    } else {
+                      const ficha = Calc.cotizar(puerta.valores, Precio.parametrosDeNegocio(cfgPrecio, catFila));
+                      if (!ficha.ok) {
+                        reg.estadoPrecio = Precio.SIN_MARGEN;
+                      } else {
+                        const pr = await ponerPrecio(g.item.id, ficha);
+                        reg.precio = ficha.precioFinal;
+                        reg.estadoPrecio = pr.guardado ? Precio.CALCULADO : Precio.NO_GUARDADO;
+                      }
+                    }
+                  }
+                }
+              } catch (ePrecio) {
+                // El producto ya está escrito y contado. El precio es lo único
+                // que se pierde, y se dice cuál fue.
+                reg.estadoPrecio = Precio.NO_GUARDADO;
+                console.warn("[INEDIT] No se pudo calcular el precio de esta línea:", ePrecio && ePrecio.message);
+              }
             }
           } else {
             res.errores.push({ linea, motivo: v.errores[0] }); estado.errores.push({ i, linea, motivo: v.errores[0] });
@@ -1321,6 +1509,18 @@ export default function App({ onSalir }) {
         <div style={{ background: aviso.tipo === "ok" ? C.greenbg : C.redbg, color: aviso.tipo === "ok" ? C.green : C.red }}
           className="px-5 py-2 text-sm font-medium flex items-center gap-2 in-fade">
           {aviso.tipo === "ok" ? <Check size={15} /> : <AlertTriangle size={15} />}{aviso.texto}
+        </div>
+      )}
+
+      {/* VÍA 2 — el ofrecimiento tras guardar. Solo aparece con el producto YA
+          guardado, y no escribe nada por su cuenta: pregunta. */}
+      {ofrecerPrecio && vista === "crear" && (
+        <div style={{ background: C.cyanbg, color: C.cyanD, borderBottom: "1px solid " + C.cyan }} className="px-5 py-2 text-sm in-fade flex items-center justify-between flex-wrap gap-2">
+          <span className="flex items-center gap-2"><Hash size={15} />¿Calculamos el precio de <b>{ofrecerPrecio.nombre}</b>?</span>
+          <span className="flex gap-2">
+            <button onClick={() => calcularPrecioDe(ofrecerPrecio)} style={btn(C.cyanD, C.white)} className="px-3 py-1 text-xs font-semibold in-hover">Calcular su precio</button>
+            <button onClick={() => setOfrecerPrecio(null)} style={btn(C.white, C.muted)} className="px-3 py-1 text-xs in-hover">Ahora no</button>
+          </span>
         </div>
       )}
 
@@ -1807,9 +2007,21 @@ export default function App({ onSalir }) {
                                       <span style={{ fontFamily: F.mono, color: C.cyanD }}>{p.referencia}</span>
                                       {p.marca && <span>{p.marca}</span>}{p.modelo && <span>mod. {p.modelo}</span>}
                                       <span>{NIVEL_TXT[p.nivel]}</span>
+                                      {/* Un precio guardado que nadie vuelve a ver no sirve
+                                          de nada: aquí se ve, con su decisión. */}
+                                      {precios[p.id] && (
+                                        <span style={{ color: precios[p.id].decision === "BLOQUEAR" || precios[p.id].decision === "NO PAGA GASTOS" ? C.red : C.green, fontFamily: F.mono }}
+                                          title={precios[p.id].decision}>
+                                          $ {Math.round(precios[p.id].precioFinal).toLocaleString("es-CO")}
+                                        </span>
+                                      )}
                                     </div>
                                   </div>
                                   <div className="flex items-center gap-1 shrink-0">
+                                    {puede(planDe(empresaIdDe(ws)).plan, "calculadora") && delId !== p.id && (
+                                      <button onClick={() => calcularPrecioDe(p)} title={precios[p.id] ? "Recalcular precio" : "Calcular precio"}
+                                        style={{ background: C.cyanbg, border: "1px solid " + C.cyan, borderRadius: 6, color: C.cyanD, cursor: "pointer" }} className="p-1 in-hover"><Hash size={13} /></button>
+                                    )}
                                     {delId === p.id ? (
                                       <>
                                         <span style={{ color: C.red }} className="text-xs">¿Eliminar?</span>
@@ -1887,6 +2099,13 @@ export default function App({ onSalir }) {
               <div className="flex flex-wrap gap-2 mt-1">
                 <button onClick={calcular} style={btn(C.navy, C.white)} className="px-4 py-2 text-sm font-semibold flex items-center gap-1 in-hover"><Hash size={14} />Calcular</button>
                 <ToolBtn onClick={() => setCfgAbierta(!cfgAbierta)} icon={<GraduationCap size={13} />} label="Parámetros del negocio" />
+                {/* Guardar el precio solo tiene sentido si venimos de un producto
+                    concreto Y ya hay una ficha calculada. */}
+                {ofrecerPrecio && calc.resultado && (
+                  <button onClick={guardarPrecioDesdeCalculadora} style={btn(C.green, C.white)} className="px-4 py-2 text-sm font-semibold flex items-center gap-1 in-hover">
+                    <Check size={14} />Guardar precio de {ofrecerPrecio.nombre.slice(0, 24)}
+                  </button>
+                )}
               </div>
 
               {calc.errores.length > 0 && (

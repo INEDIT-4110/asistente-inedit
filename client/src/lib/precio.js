@@ -156,7 +156,35 @@ export function revisarRangos(e) {
   if (n(e.merma) >= 1) malos.push("La merma no puede ser 100% o más: no se puede costear algo que se pierde entero.");
   const objetivo = n(e.objetivo !== undefined ? e.objetivo : e.margenObjetivo);
   if (objetivo < 0) malos.push("El margen objetivo no puede ser negativo: sería vender por debajo del costo.");
+  /* AUSENTE Y CERO SON INDISTINGUIBLES tras normalizar, y por eso hay que
+     rechazar el cero. Medido antes de cerrarlo: un margen vacío pasaba como 0 y
+     salía un precio (9.100 para un costo de 7.500) construido sobre un margen
+     que NADIE pidió. En una lista de 300 filas sin margen serían 300 precios
+     BLOQUEAR guardados junto a sus productos: ruido que entierra los problemas
+     de verdad. Sin margen no hay precio; se dice y se sigue. */
+  if (objetivo === 0) malos.push("Falta el margen objetivo. Escríbelo aquí o configúralo para la categoría en los parámetros del negocio: sin margen no se puede calcular un precio, y suponer uno sería inventarlo.");
   if (objetivo >= 1) malos.push("El margen objetivo no puede ser 100% o más.");
+
+  /* Los márgenes de CONFIGURACIÓN. `objetivo` ya tenía techo desde la 4a, pero
+     estos dos no se miraban nunca — y son los que el usuario teclea en el panel
+     de parámetros. Medido lo que pasaba sin esta comprobación:
+       · margenPiso 1,5  -> precioMinimo null, descuento 0, y como la decisión
+         compara margenReal < piso, TODOS los productos salían BLOQUEAR.
+       · margenOptimo -0,2 -> margenReal >= optimo siempre cierto, así que TODO
+         salía ÓPTIMO, incluido lo que apenas roza el piso.
+     Un veredicto siempre igual es la misma familia de «número creíble y falso»
+     que motivó esta capa, solo que disfrazado de decisión. */
+  const piso = e.margenPiso, optimo = e.margenOptimo;
+  const dado = (v) => v !== undefined && v !== null && v !== "";
+  if (dado(piso) && (n(piso) <= 0 || n(piso) >= 1)) {
+    malos.push("El margen piso debe estar entre 0% y 100%: con " + (n(piso) * 100).toFixed(0) + "% todos los productos saldrían bloqueados, sin importar su precio.");
+  }
+  if (dado(optimo) && (n(optimo) <= 0 || n(optimo) >= 1)) {
+    malos.push("El margen óptimo debe estar entre 0% y 100%: con " + (n(optimo) * 100).toFixed(0) + "% todos los productos saldrían marcados como óptimos, incluidos los que apenas pasan el piso.");
+  }
+  if (dado(piso) && dado(optimo) && n(piso) >= n(optimo)) {
+    malos.push("El margen piso (" + (n(piso) * 100).toFixed(0) + "%) no puede ser mayor o igual que el óptimo (" + (n(optimo) * 100).toFixed(0) + "%): invertidos, la decisión deja de significar nada.");
+  }
   for (const [campo, etiqueta] of [["ivaVenta", "IVA de venta"], ["ivaProveedor", "IVA del proveedor"], ["gastosOperativos", "porcentaje de gastos"], ["retefuente", "retefuente"], ["reteica", "reteica"]]) {
     const v = n(e[campo]);
     if (v < 0) malos.push("El " + etiqueta + " no puede ser negativo.");
@@ -222,4 +250,91 @@ export function parametrosDeNegocio(config, categoria) {
 export function categoriaEsPerecedera(config, categoria) {
   const cat = ((config || {}).categorias || {})[String(categoria || "").toUpperCase()];
   return !!(cat && cat.perecedera);
+}
+
+/* ---------------------------------------------------------------------------
+   EL PRECIO SE GUARDA EN SU PROPIA CLAVE, jamás dentro del JSON del producto.
+
+   No es una preferencia de esquema: es aislamiento POR DISEÑO DE DATOS. Si el
+   precio viviera dentro del producto, guardarlo obligaría a reescribir un
+   producto que ya estaba bien, y un fallo a mitad podría dejarlo corrupto. En
+   claves separadas, el peor caso es que falte el precio — el producto ni se
+   toca. Es la misma clase de garantía que `lote.js` no importando storage:
+   estructural, no una promesa.
+--------------------------------------------------------------------------- */
+export function clavePrecio(wsId, idProducto) { return "precio:" + wsId + ":" + idProducto; }
+export const PREFIJO_PRECIOS = (wsId) => "precio:" + wsId + ":";
+
+/* Guarda el precio con RESULTADO PROPIO. Quien llama ya guardó el producto: el
+   producto y el precio son DOS HECHOS, y los dos se reportan ciertos. Nunca se
+   devuelve algo que niegue la escritura que sí ocurrió. */
+export async function guardarPrecio({ wsId, idProducto, ficha, escribir }) {
+  const registro = {
+    idProducto,
+    precioFinal: ficha.precioFinal,
+    costoEfectivo: ficha.costo && ficha.costo.costoEfectivo,
+    margenBrutoReal: ficha.real && ficha.real.margenBrutoReal,
+    margenNetoReal: ficha.real && ficha.real.margenNetoReal,
+    decision: ficha.decision,
+    precioMinimo: ficha.precios && ficha.precios.minimo,
+    descuentoMax: ficha.descuento && ficha.descuento.rango && ficha.descuento.rango.max,
+    calculadoEn: Date.now(),
+  };
+  try {
+    await escribir(clavePrecio(wsId, idProducto), JSON.stringify(registro));
+    return { guardado: true, registro, motivo: "" };
+  } catch (e) {
+    return { guardado: false, registro: null, motivo: "El precio no se pudo guardar (la base no respondió). El producto sí quedó guardado; puedes recalcular el precio desde el catálogo." };
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   DE DÓNDE SALE EL MARGEN, en orden explícito y sin supuestos silenciosos:
+     1) el dato de la fila / del formulario
+     2) la categoría en config:precio:{negocio}
+     3) NADA — y se dice por qué, no se calcula con un 30% inventado.
+   Es el mismo principio de la 4a («no inventa el 30% de INEDIT») aplicado al
+   lote, que es donde más caro sale suponer: 300 filas de una vez.
+--------------------------------------------------------------------------- */
+export const SIN_COSTO = "sin costo";
+export const SIN_MARGEN = "sin margen";
+export const CALCULADO = "calculado";
+export const NO_GUARDADO = "no se pudo guardar";
+
+export function resolverMargen(config, categoria, margenDeLaFila) {
+  const dela = parsearPorcentaje(margenDeLaFila);
+  if (dela.ok && !dela.vacio && dela.valor > 0) return { ok: true, valor: dela.valor, origen: "fila" };
+  const cat = ((config || {}).categorias || {})[String(categoria || "").toUpperCase()] || {};
+  const dcat = parsearPorcentaje(cat.margenObjetivo);
+  if (dcat.ok && !dcat.vacio && dcat.valor > 0) return { ok: true, valor: dcat.valor, origen: "categoría" };
+  return { ok: false, motivo: SIN_MARGEN };
+}
+
+/* ---------------------------------------------------------------------------
+   ¿ESTO ES UNA PREGUNTA DE PRECIO? Determinista y gratis: se decide ANTES de
+   gastar, como el pre-vuelo. Pagar una llamada para descubrir de qué hablaba el
+   usuario es justo lo que esta tanda lleva cuatro fases evitando.
+
+   Se exige una señal de PRECIO explícita. Un producto descrito normalmente
+   ("panel LED de 18W luz fría") no la tiene y sigue por el flujo de siempre.
+--------------------------------------------------------------------------- */
+const SENALES_PRECIO = [
+  "a cuanto vendo", "a cuánto vendo", "a cuanto lo vendo", "a cuánto lo vendo",
+  "que precio", "qué precio", "precio de venta", "cuanto cobro", "cuánto cobro",
+  "me costo", "me costó", "costo es", "cuanto vale", "cuánto vale",
+  "margen de", "con margen", "al margen", "calcula el precio", "calcular el precio",
+  "cuanto deberia cobrar", "cuánto debería cobrar", "precio para",
+];
+
+export function pareceConsultaDePrecio(texto) {
+  const t = String(texto || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  for (const s of SENALES_PRECIO) {
+    const limpia = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+    if (t.includes(limpia)) return true;
+  }
+  /* Un signo de peso junto a una cifra también cuenta, pero SOLO si además hay
+     un verbo de venta: "$7.500" suelto puede ser parte de la descripción de un
+     producto (un cable de $7.500 el metro) y no una petición de precio. */
+  if (/\$\s*[\d.,]+/.test(t) && /(vend|cobr|precio|margen)/.test(t)) return true;
+  return false;
 }
