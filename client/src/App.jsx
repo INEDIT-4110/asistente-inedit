@@ -3,12 +3,13 @@ import * as XLSX from "xlsx";
 import { Send, Plus, Pencil, Trash2, Check, X, ChevronDown, ChevronRight,
   MessageSquare, Package, Building2, Upload, Download, Link2, AlertTriangle,
   ListPlus, Brain, Store, PlayCircle, RotateCcw, Search, ShieldCheck,
-  ClipboardList, GraduationCap, Layers, Hash, LogOut } from "lucide-react";
+  ClipboardList, GraduationCap, Layers, Hash, LogOut, Eye } from "lucide-react";
 import { storage, usoDeHoy, reserva } from "./lib/storage.js";
 import * as Lote from "./lib/lote.js";
 import { claveProducto, PREFIJO_PRODUCTOS, guardarProducto } from "./lib/producto.js";
 import * as Precio from "./lib/precio.js";
 import { auditarClasificacion, categoriasSimilares, familiasSimilares } from "./lib/clasificacion.js";
+import * as Papelera from "./lib/papelera.js";
 /* El motor de precio se importa del archivo CONGELADO de la raíz — no hay copia
    en el cliente. Ver el alias en vite.config.js y la Parte 2 de la
    especificación: las tres vías importan el mismo archivo, para que corregir
@@ -395,7 +396,15 @@ export default function App({ onSalir }) {
   const [editId, setEditId] = useState(null);
   const [editData, setEditData] = useState(null);
   const [delId, setDelId] = useState(null);
-  const [confirmVaciar, setConfirmVaciar] = useState(""); // texto tecleado para confirmar el vaciado
+  const [confirmVaciar, setConfirmVaciar] = useState(""); // texto tecleado para confirmar el vaciado FUERTE de la papelera
+  const [papelera, setPapelera] = useState([]);           // productos borrados (soft), 15 días
+  const [selCat, setSelCat] = useState(() => new Set());  // selección múltiple en el catálogo
+  const [selPap, setSelPap] = useState(() => new Set());  // selección múltiple en la papelera
+  const [verPapelera, setVerPapelera] = useState(false);  // panel de papelera abierto
+  const [buscarPap, setBuscarPap] = useState("");         // buscador PROPIO de la papelera
+  const [verProd, setVerProd] = useState(null);           // ficha completa (botón "Ver")
+  const [vaciarPapAbierto, setVaciarPapAbierto] = useState(false); // confirmación fuerte
+  const [confBloque, setConfBloque] = useState(null);     // { accion:'eliminar', ids } confirmación MEDIA
   const [counts, setCounts] = useState({});
   const [planes, setPlanes] = useState({}); // empresaId -> { plan, explicito }
   const [showAdd, setShowAdd] = useState(false);
@@ -524,6 +533,26 @@ export default function App({ onSalir }) {
     } catch (e) { setPrecios({}); }
     setOfrecerPrecio(null);
     setCalc((c) => ({ ...c, resultado: null, errores: [] }));
+
+    /* PAPELERA: se lee, se auto-purga lo vencido POR TANDAS y con TOPE por
+       carga (un rezago enorme no se vacía de un golpe), y lo vivo se muestra
+       ordenado por urgencia. El purgado va aislado: si un borrado falla, ese
+       ítem se queda para la próxima carga — nunca tumba la vista. */
+    setSelPap(new Set()); setSelCat(new Set()); setVerPapelera(false); setBuscarPap(""); setVerProd(null);
+    setVaciarPapAbierto(false); setConfBloque(null); setConfirmVaciar("");
+    try {
+      const filasT = await storage.listFull(Papelera.PREFIJO_TRASH(id));
+      const trash = filasT.map((f) => f.valor).filter(Boolean);
+      const { vivos, vencidos } = Papelera.particionarVencidos(trash);
+      setPapelera(Papelera.ordenarPorUrgencia(vivos));
+      /* Purga aislada: su fallo NO debe borrar la papelera ya cargada (ese
+         `catch` externo puso [] y clobbeaba los vivos — bug propio, corregido). */
+      try {
+        for (const tanda of Papelera.tandasAPurgar(vencidos)) {
+          await Promise.all(tanda.map((it) => purgarUno(id, it.id)));
+        }
+      } catch (ep) { console.warn("[INEDIT] Auto-purga parcial de la papelera:", ep && ep.message); }
+    } catch (e) { setPapelera([]); }
 
     /* Lote a medio procesar: se OFRECE retomar, nunca se retoma solo. Reanudar
        algo que gasta dinero sin permiso es peor que no reanudarlo. */
@@ -869,41 +898,101 @@ export default function App({ onSalir }) {
   /* El borrado NO puede mentir: si la base no respondió, el producto sigue ahí y
      hay que decirlo. Antes un catch mudo lo quitaba de la pantalla igualmente y
      reaparecía al recargar. */
-  async function eliminar(id) {
-    try {
-      await storage.delete(claveProducto(wsId, id));
-      /* El precio vive en su propia clave, así que hay que borrarlo aparte o
-         quedan huérfanos que nadie vuelve a mirar y que engordan cada lectura
-         por prefijo. Va DESPUÉS y aislado: si falla, el producto ya se borró y
-         eso es lo que hay que reportar — no se niega un borrado que sí ocurrió. */
-      try { await storage.delete(Precio.clavePrecio(wsId, id)); } catch (e) { /* huérfano tolerable */ }
-      setPrecios((p) => { const q = { ...p }; delete q[id]; return q; });
-      setCatalogo(catalogo.filter((p) => p.id !== id)); setDelId(null);
-      setAviso({ tipo: "ok", texto: "Producto eliminado." });
-    } catch (e) {
-      setDelId(null);
-      setAviso({ tipo: "err", texto: "No se pudo eliminar: la base no respondió. El producto sigue en el catálogo; reinténtalo en unos segundos." });
-    }
+  /* ==========================================================================
+     PAPELERA (Fase 5). Borrar ya no es irreversible: los productos van a la
+     papelera y se pueden restaurar 15 días. El ÚNICO borrado irreversible es
+     vaciar la papelera, con la confirmación fuerte que antes tenía "Vaciar".
+
+     PRINCIPIO — mover no pierde: enviar es dos escrituras, y el orden importa.
+     Se escribe en la papelera PRIMERO y se quita del catálogo DESPUÉS: si la
+     segunda falla, el producto queda visible en ambos lados (corregible), nunca
+     perdido. Restaurar es el orden inverso.
+     ========================================================================== */
+
+  /* Borrado definitivo de UN producto: su clave trash Y su precio. Los TRES
+     caminos (uno, bloque, vaciar) pasan por aquí, así que el precio nunca queda
+     huérfano — mismo cuidado que con lote:. Idempotente: borrar una clave que
+     ya no existe afecta 0 filas y responde ok; dos pestañas o un doble clic
+     terminan en "ya no existe", sin error. */
+  async function purgarUno(wsIdDestino, id) {
+    await storage.delete(Papelera.claveTrash(wsIdDestino, id)); // si falla, el ítem se queda
+    try { await storage.delete(Precio.clavePrecio(wsIdDestino, id)); } catch (e) { /* precio huérfano tolerable */ }
   }
 
-  /* Vaciado del catálogo. Medida temporal hasta que la Fase 5 lo reemplace por
-     la papelera (seleccionar todo -> papelera, reversible 15 días).
-     Dos protecciones: exige teclear el nombre del negocio, y solo desaparecen de
-     la pantalla los que de verdad se borraron. */
-  async function vaciarCatalogo() {
-    const noBorrados = [];
-    let borrados = 0;
-    for (const p of catalogo) {
-      try { await storage.delete(claveProducto(wsId, p.id)); borrados++; }
-      catch (e) { noBorrados.push(p); }
+  /* Enviar a la papelera (soft-delete). Trash primero, cat después. */
+  async function enviarAPapelera(ids) {
+    const idset = new Set(ids);
+    const mover = catalogo.filter((p) => idset.has(p.id));
+    if (!mover.length) { setDelId(null); return; }
+    const movidos = [], quitarDeCat = [], noEntraron = [], enAmbos = [];
+    for (const p of mover) {
+      const borradoEn = Date.now();
+      try { await storage.set(Papelera.claveTrash(wsId, p.id), JSON.stringify({ ...p, borradoEn })); }
+      catch (e) { noEntraron.push(p); continue; } // no llegó a la papelera: sigue solo en el catálogo
+      movidos.push({ ...p, borradoEn });
+      try { await storage.delete(claveProducto(wsId, p.id)); quitarDeCat.push(p.id); }
+      catch (e) { enAmbos.push(p); } // en papelera y aún en catálogo: visible, no perdido
     }
-    setCatalogo(noBorrados);
-    setDelId(null); setConfirmVaciar("");
-    if (noBorrados.length) {
-      setAviso({ tipo: "err", texto: borrados + " eliminados. " + noBorrados.length + " NO se pudieron eliminar (la base no respondió) y siguen en el catálogo; reinténtalo." });
-    } else {
-      setAviso({ tipo: "ok", texto: "Catálogo vaciado: " + borrados + " productos eliminados." });
+    const quitar = new Set(quitarDeCat);
+    setCatalogo(catalogo.filter((p) => !quitar.has(p.id)));
+    setPapelera(Papelera.ordenarPorUrgencia([...movidos, ...papelera]));
+    setSelCat(new Set()); setDelId(null);
+    let txt = quitarDeCat.length + " enviado(s) a la papelera (restaurables " + Papelera.DIAS_RETENCION + " días).";
+    if (enAmbos.length) txt += " " + enAmbos.length + " quedaron también en el catálogo (la base no confirmó el borrado); reintenta.";
+    if (noEntraron.length) txt += " " + noEntraron.length + " no se pudieron mover.";
+    setAviso({ tipo: (enAmbos.length || noEntraron.length) ? "err" : "ok", texto: txt });
+  }
+
+  /* Restaurar. NO es un re-insert ciego: se revalida la referencia contra el
+     catálogo actual (pudo crearse otra igual mientras estaba en la papelera).
+     Si choca, no se restaura en silencio — el estándar prohíbe referencias
+     duplicadas. Idempotente: ids que ya no están en la papelera se saltan. */
+  async function restaurarProductos(ids) {
+    const idset = new Set(ids);
+    const cand = papelera.filter((p) => idset.has(p.id));
+    if (!cand.length) return;
+    let base = [...catalogo];
+    const restaurados = [], choques = [], fallidos = [];
+    for (const p of cand) {
+      const limpio = { ...p }; delete limpio.borradoEn;
+      const v = validar(limpio, base);
+      if (!v.ok) { choques.push({ nombre: p.nombre, motivo: v.errores[0] }); continue; }
+      try {
+        await storage.set(claveProducto(wsId, p.id), JSON.stringify(limpio)); // cat primero
+        try { await storage.delete(Papelera.claveTrash(wsId, p.id)); } catch (e2) { /* quedará como vencido y se purga */ }
+        base = [limpio, ...base]; restaurados.push(p.id);
+      } catch (e) { fallidos.push(p); }
     }
+    setCatalogo(base.sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0)));
+    const rest = new Set(restaurados);
+    setPapelera(papelera.filter((p) => !rest.has(p.id)));
+    setSelPap((prev) => { const n = new Set(prev); for (const id of restaurados) n.delete(id); return n; });
+    let txt = restaurados.length + " restaurado(s).";
+    if (choques.length) txt += " " + choques.length + " no se pudo(ieron): referencia ya existente — " + choques[0].motivo;
+    if (fallidos.length) txt += " " + fallidos.length + " fallaron por conexión.";
+    setAviso({ tipo: (choques.length || fallidos.length) ? "err" : "ok", texto: txt });
+  }
+
+  /* Borrado definitivo en bloque (de la papelera). */
+  async function borrarDefinitivo(ids) {
+    const idset = new Set(ids);
+    const cand = papelera.filter((p) => idset.has(p.id));
+    if (!cand.length) { setConfBloque(null); return; }
+    const quitados = [];
+    for (const p of cand) { try { await purgarUno(wsId, p.id); quitados.push(p.id); } catch (e) { /* sigue en papelera */ } }
+    const q = new Set(quitados);
+    setPapelera(papelera.filter((p) => !q.has(p.id)));
+    setSelPap((prev) => { const n = new Set(prev); for (const id of quitados) n.delete(id); return n; });
+    setPrecios((prev) => { const n = { ...prev }; for (const id of quitados) delete n[id]; return n; });
+    setConfBloque(null);
+    setAviso({ tipo: quitados.length === cand.length ? "ok" : "err",
+      texto: quitados.length + " eliminado(s) definitivamente." + (quitados.length < cand.length ? " " + (cand.length - quitados.length) + " no se pudieron; reintenta." : "") });
+  }
+
+  /* Vaciar la papelera entera — el paso fuerte (teclear el nombre del negocio). */
+  async function vaciarPapelera() {
+    await borrarDefinitivo(papelera.map((p) => p.id));
+    setVaciarPapAbierto(false); setConfirmVaciar("");
   }
 
   /* ---------------- Negocios (Empresa -> Submarcas/Puntos) ---------------- */
@@ -1897,11 +1986,12 @@ export default function App({ onSalir }) {
               <button onClick={ejecutarAuditoria}
                 style={{ background: C.navy, color: C.white, border: "none", borderRadius: 8, cursor: "pointer", fontFamily: F.sans }}
                 className="text-xs px-3 py-1.5 font-semibold flex items-center gap-1 in-hover"><ShieldCheck size={14} style={{ color: C.cyan }} />Auditar catálogo</button>
-              {catalogo.length > 0 && (
-                <button onClick={() => { setConfirmVaciar(""); setDelId("__all__"); }}
-                  style={{ color: C.red, border: "1px solid " + C.red, borderRadius: 8, background: "none", cursor: "pointer" }}
-                  className="text-xs px-2 py-1.5 in-hover">Vaciar</button>
-              )}
+              {/* "Vaciar" se fue: mandar todo a la papelera es "seleccionar
+                  todo -> Enviar a la papelera". Su confirmación fuerte se mudó a
+                  "Vaciar papelera". Aquí queda el acceso a la papelera. */}
+              <button onClick={() => setVerPapelera((v) => !v)}
+                style={{ color: verPapelera ? C.white : C.navy, background: verPapelera ? C.navy : "none", border: "1px solid " + C.navy, borderRadius: 8, cursor: "pointer" }}
+                className="text-xs px-2 py-1.5 font-medium flex items-center gap-1 in-hover"><Trash2 size={13} />Papelera{papelera.length ? " (" + papelera.length + ")" : ""}</button>
             </div>
           </div>
 
@@ -1965,31 +2055,120 @@ export default function App({ onSalir }) {
             </div>
           )}
 
-          {delId === "__all__" && (() => {
+          {/* ======== PAPELERA (Fase 5) ======== */}
+          {verPapelera && (() => {
+            const papFiltrada = filtrarCatalogo(papelera, buscarPap);
+            const idsFiltrados = papFiltrada.map((p) => p.id);
+            const todosSelPap = idsFiltrados.length > 0 && idsFiltrados.every((id) => selPap.has(id));
+            const seleccionados = papelera.filter((p) => selPap.has(p.id));
+            const toggleSelPap = (id) => setSelPap((prev) => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
             const coincide = confirmVaciar.trim().toUpperCase() === ws.submarca.trim().toUpperCase();
             return (
-              <div style={{ background: C.redbg, color: C.red, border: "1px solid " + C.red, borderRadius: 10 }} className="px-4 py-3 text-sm mb-3 in-fade">
-                <div className="font-semibold flex items-center gap-2 mb-1">
-                  <AlertTriangle size={16} />Vas a eliminar {catalogo.length} producto{catalogo.length !== 1 ? "s" : ""} de {ws.submarca}
+              <div style={{ background: C.white, border: "1px solid " + C.line, borderLeft: "4px solid " + C.red, borderRadius: 12 }} className="mb-4 overflow-hidden in-fade">
+                <div style={{ borderBottom: "1px solid " + C.line }} className="px-4 py-2 flex items-center justify-between flex-wrap gap-2">
+                  <div style={{ color: C.navy }} className="font-semibold text-sm flex items-center gap-2">
+                    <Trash2 size={16} style={{ color: C.red }} />Papelera
+                    <span style={{ color: C.muted, fontFamily: F.mono }} className="font-normal text-xs">{papelera.length} producto{papelera.length !== 1 ? "s" : ""} · se borran solos a los {Papelera.DIAS_RETENCION} días</span>
+                  </div>
+                  <button onClick={() => setVerPapelera(false)} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }} className="text-xs underline">cerrar</button>
                 </div>
-                <p className="mb-2" style={{ color: C.text }}>
-                  Esta acción <b>no se puede deshacer</b>. Para confirmar, escribe el nombre del negocio:
-                  <b style={{ fontFamily: F.mono }}> {ws.submarca}</b>
-                </p>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <input value={confirmVaciar} onChange={(e) => setConfirmVaciar(e.target.value)}
-                    placeholder={ws.submarca} autoComplete="off"
-                    style={{ border: "1px solid " + C.red, borderRadius: 8, background: C.white, color: C.text, fontFamily: F.sans, minWidth: 220 }}
-                    className="px-3 py-1.5 text-sm outline-none" />
-                  <button onClick={vaciarCatalogo} disabled={!coincide}
-                    style={{ ...btn(coincide ? C.red : C.line, C.white), cursor: coincide ? "pointer" : "not-allowed" }}
-                    className="px-3 py-1.5 text-xs font-semibold in-hover disabled:opacity-60">
-                    Eliminar definitivamente
-                  </button>
-                  <button onClick={() => { setDelId(null); setConfirmVaciar(""); }}
-                    style={{ background: "none", border: "1px solid " + C.line, borderRadius: 8, color: C.muted, cursor: "pointer" }}
-                    className="px-3 py-1.5 text-xs">Cancelar</button>
-                </div>
+                {papelera.length === 0 ? (
+                  <div style={{ color: C.muted }} className="px-4 py-4 text-sm">La papelera está vacía. Lo que envíes aquí se puede restaurar durante {Papelera.DIAS_RETENCION} días.</div>
+                ) : (
+                  <div className="px-4 py-3">
+                    {/* Buscador PROPIO de la papelera */}
+                    <div className="flex items-center gap-2 flex-wrap mb-2">
+                      <div style={{ background: C.paper, border: "1px solid " + C.line, borderRadius: 10 }} className="flex items-center gap-2 px-3 py-1.5 flex-1 min-w-[200px] max-w-sm">
+                        <Search size={14} style={{ color: C.cyanD }} />
+                        <input value={buscarPap} onChange={(e) => setBuscarPap(e.target.value)} placeholder="Buscar en la papelera…" style={{ border: "none", background: "none", fontFamily: F.sans }} className="flex-1 text-xs outline-none" />
+                        {buscarPap && <button onClick={() => setBuscarPap("")} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }}><X size={13} /></button>}
+                      </div>
+                      <label className="flex items-center gap-1 text-xs cursor-pointer" style={{ color: C.navy }}>
+                        <input type="checkbox" checked={todosSelPap}
+                          onChange={(e) => setSelPap(e.target.checked ? new Set(idsFiltrados) : new Set())} />
+                        Seleccionar {buscarPap ? "lo filtrado" : "todo"} ({idsFiltrados.length})
+                      </label>
+                      <button onClick={() => { setConfirmVaciar(""); setVaciarPapAbierto(true); }}
+                        style={{ color: C.red, border: "1px solid " + C.red, borderRadius: 8, background: "none", cursor: "pointer" }} className="text-xs px-2 py-1 in-hover ml-auto">Vaciar papelera</button>
+                    </div>
+
+                    {/* Barra de acciones en BLOQUE (individual sigue en cada fila) */}
+                    {selPap.size > 0 && (
+                      <div style={{ background: C.cyanbg, borderRadius: 8 }} className="flex items-center gap-2 flex-wrap px-3 py-1.5 mb-2 text-xs">
+                        <span style={{ color: C.navy }} className="font-medium">{selPap.size} seleccionado(s)</span>
+                        <button onClick={() => restaurarProductos([...selPap])} style={btn(C.green, C.white)} className="px-2 py-1 font-semibold in-hover flex items-center gap-1"><RotateCcw size={12} />Restaurar {selPap.size}</button>
+                        <button onClick={() => setConfBloque({ accion: "eliminar", ids: [...selPap] })} style={btn(C.red, C.white)} className="px-2 py-1 font-semibold in-hover flex items-center gap-1"><Trash2 size={12} />Eliminar {selPap.size} definitivamente</button>
+                        <button onClick={() => setSelPap(new Set())} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }} className="underline">quitar selección</button>
+                      </div>
+                    )}
+
+                    {/* Confirmación MEDIA del borrado en bloque: cuántos y sus nombres (truncados) */}
+                    {confBloque && confBloque.accion === "eliminar" && (() => {
+                      const nombres = papelera.filter((p) => confBloque.ids.includes(p.id)).map((p) => p.nombre);
+                      const muestra = nombres.slice(0, 10);
+                      return (
+                        <div style={{ background: C.redbg, color: C.red, border: "1px solid " + C.red, borderRadius: 8 }} className="px-3 py-2 mb-2 text-xs in-fade">
+                          <div className="font-semibold flex items-center gap-1 mb-1"><AlertTriangle size={13} />Eliminar {confBloque.ids.length} definitivamente — no se puede deshacer</div>
+                          <div style={{ color: C.text }} className="mb-2">
+                            {muestra.map((n, i) => <div key={i}>· {n}</div>)}
+                            {nombres.length > 10 && <div style={{ color: C.muted }}>… y {nombres.length - 10} más</div>}
+                          </div>
+                          <div className="flex gap-2">
+                            <button onClick={() => borrarDefinitivo(confBloque.ids)} style={btn(C.red, C.white)} className="px-3 py-1 font-semibold in-hover">Sí, eliminar {confBloque.ids.length}</button>
+                            <button onClick={() => setConfBloque(null)} style={{ background: "none", border: "1px solid " + C.line, borderRadius: 8, color: C.muted, cursor: "pointer" }} className="px-3 py-1">Cancelar</button>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Confirmación FUERTE de vaciar la papelera entera */}
+                    {vaciarPapAbierto && (
+                      <div style={{ background: C.redbg, color: C.red, border: "1px solid " + C.red, borderRadius: 8 }} className="px-3 py-2 mb-2 text-xs in-fade">
+                        <div className="font-semibold flex items-center gap-1 mb-1"><AlertTriangle size={13} />Vaciar la papelera: {papelera.length} producto{papelera.length !== 1 ? "s" : ""} se borran para siempre</div>
+                        <p style={{ color: C.text }} className="mb-2">Escribe el nombre del negocio para confirmar: <b style={{ fontFamily: F.mono }}>{ws.submarca}</b></p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <input value={confirmVaciar} onChange={(e) => setConfirmVaciar(e.target.value)} placeholder={ws.submarca} autoComplete="off"
+                            style={{ border: "1px solid " + C.red, borderRadius: 8, background: C.white, color: C.text, minWidth: 200 }} className="px-3 py-1 outline-none" />
+                          <button onClick={vaciarPapelera} disabled={!coincide} style={{ ...btn(coincide ? C.red : C.line, C.white), cursor: coincide ? "pointer" : "not-allowed" }} className="px-3 py-1 font-semibold in-hover disabled:opacity-60">Vaciar definitivamente</button>
+                          <button onClick={() => { setVaciarPapAbierto(false); setConfirmVaciar(""); }} style={{ background: "none", border: "1px solid " + C.line, borderRadius: 8, color: C.muted, cursor: "pointer" }} className="px-3 py-1">Cancelar</button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Lista de la papelera (ordenada por urgencia; individual por fila) */}
+                    <div style={{ border: "1px solid " + C.line, borderRadius: 8, maxHeight: "40vh" }} className="overflow-y-auto">
+                      {papFiltrada.length === 0 ? (
+                        <div style={{ color: C.muted }} className="px-3 py-3 text-xs text-center">Nada coincide con “{buscarPap}”.</div>
+                      ) : papFiltrada.map((p, i) => {
+                        const dias = Papelera.diasRestantes(p.borradoEn);
+                        const urge = dias <= 2;
+                        return (
+                          <div key={p.id} style={{ borderTop: i ? "1px solid " + C.line : "none", background: selPap.has(p.id) ? C.cyanbg : (i % 2 ? C.zebra : C.white) }} className="px-3 py-1.5 text-xs flex items-center gap-2">
+                            <input type="checkbox" checked={selPap.has(p.id)} onChange={() => toggleSelPap(p.id)} />
+                            <span style={{ background: urge ? C.redbg : C.paper, color: urge ? C.red : C.muted, borderRadius: 4, fontFamily: F.mono }} className="px-1.5 py-0.5 shrink-0" title="Días para el borrado automático">{dias}d</span>
+                            <div className="min-w-0 flex-1">
+                              <div style={{ color: C.navy }} className="font-medium truncate">{p.nombre}</div>
+                              <div style={{ color: C.muted, fontFamily: F.mono }} className="truncate">{p.referencia} · {p.categoria || "sin categoría"}</div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button onClick={() => setVerProd(p)} title="Ver ficha completa" style={{ background: C.paper, border: "1px solid " + C.line, borderRadius: 6, color: C.navy, cursor: "pointer" }} className="p-1 in-hover"><Eye size={13} /></button>
+                              <button onClick={() => restaurarProductos([p.id])} title="Restaurar" style={{ background: C.greenbg, border: "1px solid " + C.green, borderRadius: 6, color: C.green, cursor: "pointer" }} className="p-1 in-hover"><RotateCcw size={13} /></button>
+                              {delId === "pap:" + p.id ? (
+                                <>
+                                  <span style={{ color: C.red }}>¿Para siempre?</span>
+                                  <button onClick={() => { borrarDefinitivo([p.id]); setDelId(null); }} style={btn(C.red, C.white)} className="px-2 py-0.5 in-hover">Sí</button>
+                                  <button onClick={() => setDelId(null)} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }} className="px-1">No</button>
+                                </>
+                              ) : (
+                                <button onClick={() => setDelId("pap:" + p.id)} title="Eliminar definitivamente" style={{ background: C.redbg, border: "1px solid " + C.red, borderRadius: 6, color: C.red, cursor: "pointer" }} className="p-1 in-hover"><Trash2 size={13} /></button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })()}
@@ -2003,6 +2182,27 @@ export default function App({ onSalir }) {
             <div style={{ color: C.muted }} className="text-sm py-10 text-center">Ningún producto coincide con “{busqueda}”.</div>
           ) : (
             <div className="space-y-3">
+              {/* Selección múltiple: seleccionar todo respeta el filtro; enviar
+                  a la papelera es ligero porque es reversible 15 días. */}
+              {(() => {
+                const idsF = catFiltrado.map((p) => p.id);
+                const todosSel = idsF.length > 0 && idsF.every((id) => selCat.has(id));
+                return (
+                  <div style={{ background: selCat.size ? C.cyanbg : "transparent", borderRadius: 8 }} className="flex items-center gap-3 flex-wrap text-xs px-2 py-1">
+                    <label className="flex items-center gap-1 cursor-pointer" style={{ color: C.navy }}>
+                      <input type="checkbox" checked={todosSel} onChange={(e) => setSelCat(e.target.checked ? new Set(idsF) : new Set())} />
+                      Seleccionar {busqueda ? "lo filtrado" : "todo"} ({idsF.length})
+                    </label>
+                    {selCat.size > 0 && (
+                      <>
+                        <span style={{ color: C.navy }} className="font-medium">{selCat.size} seleccionado(s)</span>
+                        <button onClick={() => enviarAPapelera([...selCat])} style={btn(C.red, C.white)} className="px-2 py-1 font-semibold in-hover flex items-center gap-1"><Trash2 size={12} />Enviar {selCat.size} a la papelera</button>
+                        <button onClick={() => setSelCat(new Set())} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }} className="underline">quitar selección</button>
+                      </>
+                    )}
+                  </div>
+                );
+              })()}
               {grupos.map((g) => {
                 const fk = "F:" + g.familia; const fCol = colapsadas[fk];
                 return (
@@ -2054,6 +2254,9 @@ export default function App({ onSalir }) {
                                 </div>
                               ) : (
                                 <div className="flex items-center justify-between gap-3">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <input type="checkbox" checked={selCat.has(p.id)} className="shrink-0"
+                                      onChange={() => setSelCat((prev) => { const n = new Set(prev); n.has(p.id) ? n.delete(p.id) : n.add(p.id); return n; })} />
                                   <div className="min-w-0">
                                     <div style={{ color: C.navy }} className="text-sm font-medium truncate">{p.nombre}</div>
                                     <div className="text-xs flex flex-wrap gap-x-3 gap-y-0.5" style={{ color: C.muted }}>
@@ -2070,6 +2273,7 @@ export default function App({ onSalir }) {
                                       )}
                                     </div>
                                   </div>
+                                  </div>
                                   <div className="flex items-center gap-1 shrink-0">
                                     {puede(planDe(empresaIdDe(ws)).plan, "calculadora") && delId !== p.id && (
                                       <button onClick={() => calcularPrecioDe(p)} title={precios[p.id] ? "Recalcular precio" : "Calcular precio"}
@@ -2077,14 +2281,14 @@ export default function App({ onSalir }) {
                                     )}
                                     {delId === p.id ? (
                                       <>
-                                        <span style={{ color: C.red }} className="text-xs">¿Eliminar?</span>
-                                        <button onClick={() => eliminar(p.id)} style={btn(C.red, C.white)} className="px-2 py-1 text-xs in-hover">Sí</button>
+                                        <span style={{ color: C.red }} className="text-xs">¿A la papelera?</span>
+                                        <button onClick={() => enviarAPapelera([p.id])} style={btn(C.red, C.white)} className="px-2 py-1 text-xs in-hover">Sí</button>
                                         <button onClick={() => setDelId(null)} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }} className="text-xs px-1">No</button>
                                       </>
                                     ) : (
                                       <>
                                         <button onClick={() => abrirEdicion(p)} title="Editar" style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 6, color: C.navy, cursor: "pointer" }} className="p-1 in-hover"><Pencil size={13} /></button>
-                                        <button onClick={() => setDelId(p.id)} title="Eliminar" style={{ background: C.redbg, border: "1px solid " + C.red, borderRadius: 6, color: C.red, cursor: "pointer" }} className="p-1 in-hover"><Trash2 size={13} /></button>
+                                        <button onClick={() => setDelId(p.id)} title="Enviar a la papelera" style={{ background: C.redbg, border: "1px solid " + C.red, borderRadius: 6, color: C.red, cursor: "pointer" }} className="p-1 in-hover"><Trash2 size={13} /></button>
                                       </>
                                     )}
                                   </div>
@@ -2380,6 +2584,36 @@ export default function App({ onSalir }) {
       <footer style={{ color: C.muted }} className="text-center text-xs py-4">
         <span style={{ fontFamily: F.mono }}>SISTEMA INEDIT</span> · Base de reglas + validador determinístico · Aprendizaje independiente por negocio · Auditoría de calidad · Importación de listas con IA
       </footer>
+
+      {/* VER FICHA COMPLETA (botón "Ver" de la papelera). Overlay, sin pestaña. */}
+      {verProd && (
+        <div onClick={() => setVerProd(null)} style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.55)", zIndex: 50 }} className="flex items-center justify-center p-4 in-fade">
+          <div onClick={(e) => e.stopPropagation()} style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 14, maxWidth: 520, width: "100%", maxHeight: "85vh" }} className="overflow-y-auto">
+            <div style={{ borderBottom: "1px solid " + C.line }} className="px-4 py-2 flex items-center justify-between">
+              <span style={{ color: C.navy }} className="font-semibold text-sm flex items-center gap-2"><Eye size={15} style={{ color: C.cyanD }} />Ficha del producto</span>
+              <button onClick={() => setVerProd(null)} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }}><X size={16} /></button>
+            </div>
+            <div className="px-4 py-3">
+              <div style={{ color: C.navy }} className="font-semibold text-base mb-1">{verProd.nombre || "(sin nombre)"}</div>
+              <div style={{ color: C.cyanD, fontFamily: F.mono }} className="text-sm mb-3">{verProd.referencia || "—"}</div>
+              <table className="w-full text-xs">
+                <tbody>
+                  {[["Categoría", verProd.categoria], ["Familia", verProd.familia], ["Marca", verProd.marca], ["Modelo", verProd.modelo],
+                    ["Identidad", NIVEL_TXT[verProd.nivel]], ["Código de barras", verProd.codigoBarras],
+                    ["Precio", precios[verProd.id] ? "$ " + Math.round(precios[verProd.id].precioFinal).toLocaleString("es-CO") + " (" + precios[verProd.id].decision + ")" : null],
+                    ["En la papelera", verProd.borradoEn ? "quedan " + Papelera.diasRestantes(verProd.borradoEn) + " día(s)" : null],
+                  ].filter(([, v]) => v !== null && v !== undefined && v !== "").map(([k, v]) => (
+                    <tr key={k} style={{ borderBottom: "1px solid " + C.line }}>
+                      <td style={{ color: C.muted }} className="py-1.5 pr-3 align-top">{k}</td>
+                      <td style={{ color: C.text }} className="py-1.5 font-medium">{v}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
