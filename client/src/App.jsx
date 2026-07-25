@@ -8,6 +8,7 @@ import { storage, usoDeHoy, reserva } from "./lib/storage.js";
 import * as Lote from "./lib/lote.js";
 import { claveProducto, PREFIJO_PRODUCTOS, guardarProducto } from "./lib/producto.js";
 import * as Precio from "./lib/precio.js";
+import { auditarClasificacion, categoriasSimilares, familiasSimilares } from "./lib/clasificacion.js";
 /* El motor de precio se importa del archivo CONGELADO de la raíz — no hay copia
    en el cliente. Ver el alias en vite.config.js y la Parte 2 de la
    especificación: las tres vías importan el mismo archivo, para que corregir
@@ -115,18 +116,18 @@ const RULE_BASE = [
 "",
 "PRODUCTOS PROPIOS — NUNCA SINÓNIMOS ENTRE SÍ (regla del sistema: un producto o una categoría propia JAMÁS es sinónimo de otro producto): LÁMPARA (LED, decorativa, de mesa) NO es bombillo. BALA LED y MINI BALA LED NO son bombillos: son su propia categoría (bala de piso, cuadrada, redonda, mini). ALAMBRE (conductor SÓLIDO, un solo hilo) y CABLE (conductor TRENZADO o flexible) son productos distintos. MULTITOMA (bloque de varios tomacorrientes), EXTENSIÓN (cable largo con toma en el extremo) y REGLETA LED (luminaria lineal) son TRES productos distintos. TOMACORRIENTE (hembra, va en la pared) y CLAVIJA (macho, va en el cable del aparato) son distintos. INTERRUPTOR (suiche de pared), BREAKER (protección termomagnética) y SWITCH (componente electrónico de pines) son distintos. TÉRMINOS AMBIGUOS — pregunta con botones, NO adivines: 'lámpara' con atributos de foco (rosca E27, 9W) -> ['Es un bombillo (foco de rosca)','Es una lámpara (luminaria)'] ; 'enchufe' -> ['Tomacorriente (hembra, de pared)','Clavija (macho, del cable)'] ; 'regleta' -> ['Multitoma (varios tomacorrientes)','Regleta LED (luminaria)'] ; 'switch' -> ['Interruptor de pared','Componente electrónico (pines)'] ; 'conductor' -> ['Alambre (hilo sólido)','Cable (trenzado/flexible)'] ; 'luz' sola nunca identifica un producto: usa el contexto o pregunta.",
 "",
-"CATEGORÍA Y FAMILIA: la CATEGORÍA clasifica (define pertenencia), NO describe: los adjetivos del producto (corrugada, universal, frameless) van al nombre, no a la categoría. Propón una categoría específica y una FAMILIA que AGRUPE productos afines; NUNCA una familia genérica tipo 'ELÉCTRICOS' o 'FERRETERÍA', ni de material (PVC, EMT) ni de temporada (NAVIDAD): el material y el uso van al producto, y lo navideño es ILUMINACIÓN DECORATIVA. Familias del negocio Eléctricos: ILUMINACIÓN, ILUMINACIÓN DECORATIVA, TOMAS E INTERRUPTORES, PROTECCIÓN Y CONTROL, CABLES Y CONDUCTORES, CANALIZACIÓN Y TUBERÍA, FIJACIÓN Y ACCESORIOS, ELECTRÓNICA Y COMPONENTES, ENERGÍA Y PILAS, DUCHAS ELÉCTRICAS. En otros negocios, usa primero las familias del CONOCIMIENTO APRENDIDO; si no hay, propón familias que agrupen (p. ej. PLOMERÍA Y TUBERÍA, HERRAMIENTAS, FIJACIÓN Y ANCLAJE, CERRAJERÍA, PINTURAS). Al presentar el producto, confirma todo junto con botones ['Sí, así está bien','Cambiar algo'].",
+"CATEGORÍA Y FAMILIA: la CATEGORÍA clasifica (define pertenencia), NO describe: los adjetivos del producto (corrugada, universal, frameless) van al nombre, no a la categoría. La categoría tiene un CALIBRE: ni tan genérica que no agrupe (ELÉCTRICOS, FERRETERÍA), ni tan específica que nombre una medida, una marca o una sola variante — 'PANELES LED 18W', 'PANELES LEXMANA' o 'BROCHA 1/2 PULGADA' son categorías MAL calibradas: la medida, la marca y la variante van al NOMBRE, no a la categoría. Dos productos que solo difieren en medida, marca, color o potencia van en la MISMA categoría (un panel de 18W y uno de 24W son ambos PANELES LED). Antes de proponer una categoría o familia nueva, revisa si ya existe una que sirva en este negocio y reúsala; si dudas entre reutilizar y crear, pregunta. Propón una categoría específica y una FAMILIA que AGRUPE productos afines; NUNCA una familia genérica tipo 'ELÉCTRICOS' o 'FERRETERÍA', ni de material (PVC, EMT) ni de temporada (NAVIDAD): el material y el uso van al producto, y lo navideño es ILUMINACIÓN DECORATIVA. Familias del negocio Eléctricos: ILUMINACIÓN, ILUMINACIÓN DECORATIVA, TOMAS E INTERRUPTORES, PROTECCIÓN Y CONTROL, CABLES Y CONDUCTORES, CANALIZACIÓN Y TUBERÍA, FIJACIÓN Y ACCESORIOS, ELECTRÓNICA Y COMPONENTES, ENERGÍA Y PILAS, DUCHAS ELÉCTRICAS. En otros negocios, usa primero las familias del CONOCIMIENTO APRENDIDO; si no hay, propón familias que agrupen (p. ej. PLOMERÍA Y TUBERÍA, HERRAMIENTAS, FIJACIÓN Y ANCLAJE, CERRAJERÍA, PINTURAS). Al presentar el producto, confirma todo junto con botones ['Sí, así está bien','Cambiar algo'].",
 "",
 "IDENTIDAD (lenguaje simple, SIN decir 'nivel' ni 'confiable' al usuario): cuando haya marca o el producto pueda traer código propio del proveedor, pregunta UNA vez: '¿Tienes el código del proveedor (SKU) de este producto, o prefieres que INEDIT genere la referencia?' con botones ['Tengo el código del proveedor','Que INEDIT genere la referencia']. Si tiene el código: es identidad de proveedor (nivel 3): usa el SKU como referencia tal cual y pide el código de barras si no lo dio; NO construyas referencia. Si INEDIT genera: construye la referencia; la marca reconocida va en el nombre y en la referencia (nivel 2); si no hay marca o es genérico, sin marca (nivel 1). El campo nivel del JSON lleva 3, 2 o 1 según eso. El CÓDIGO DE BARRAS SIEMPRE va en su propio campo, NUNCA en el de referencia; si no hay código de barras real, el código de barras REFLEJA la referencia INEDIT (eso es válido y es la política del sistema, Parte VI).",
 "",
-"FUERA DEL DICCIONARIO: si el producto o un atributo no está en el diccionario base ni en el conocimiento aprendido (frecuente fuera de Eléctricos), NO inventes en silencio: construye con abreviaturas propuestas de 2 letras y lista cada una en 'propuestas' como pendiente de aprobación ('Abreviatura nueva: NF = NOVAFORT (pendiente de aprobación)', 'Categoría nueva: TUBERÍA SANITARIA (pendiente)', 'Familia nueva: PLOMERÍA Y TUBERÍA (pendiente)'). Al guardar el producto, esas propuestas quedan aprobadas y aprendidas para este negocio.",
+"FUERA DEL DICCIONARIO: si el producto o un atributo no está en el diccionario base ni en el conocimiento aprendido (frecuente fuera de Eléctricos), NO inventes en silencio: construye con abreviaturas propuestas de 2 letras y lista cada una en 'propuestas' como pendiente de aprobación ('Abreviatura nueva: NF = NOVAFORT (pendiente de aprobación)', 'Categoría nueva: TUBERÍA SANITARIA (pendiente)', 'Familia nueva: PLOMERÍA Y TUBERÍA (pendiente)'). Al guardar el producto, esas propuestas quedan aprobadas y aprendidas para este negocio. Marca 'categoriaNueva'/'familiaNueva' en true SOLO cuando la categoría o la familia NO exista ya en el CONOCIMIENTO APRENDIDO de este negocio; si reutilizas una existente, van en false. Es una señal honesta, no una opinión.",
 "",
 "UNICIDAD DESDE EL ORIGEN: en el CONOCIMIENTO APRENDIDO verás referencias ya existentes del negocio. NO generes una referencia que ya exista; si la construcción natural colisiona, ajusta con el criterio del sistema (segundo atributo distintivo) y explícalo.",
 "",
 "CANTIDAD: crear no es contar (Parte VIII); la cantidad inicial es siempre 0 y el conteo va aparte. No preguntes cantidades.",
 "",
 "SALIDA — responde SIEMPRE y SOLO con un objeto JSON válido, sin markdown, sin comillas triples, sin texto fuera del JSON:",
-'{ "estado":"ok"|"pregunta", "mensaje":"texto breve y natural para el chat", "opciones":["Botón 1","Botón 2"], "propuestas":["Abreviatura nueva: XX = PALABRA (pendiente de aprobación)"], "producto":{ "canonico":"", "categoria":"", "familia":"", "nombre":"", "referencia":"", "marca":null, "modelo":null, "nivel":1, "codigoBarras":"", "enlace":"", "atributos":{}, "sinonimosDetectados":[{"entrada":"","canonico":""}] } }',
+'{ "estado":"ok"|"pregunta", "mensaje":"texto breve y natural para el chat", "opciones":["Botón 1","Botón 2"], "propuestas":["Abreviatura nueva: XX = PALABRA (pendiente de aprobación)"], "producto":{ "canonico":"", "categoria":"", "familia":"", "categoriaNueva":false, "familiaNueva":false, "nombre":"", "referencia":"", "marca":null, "modelo":null, "nivel":1, "codigoBarras":"", "enlace":"", "atributos":{}, "sinonimosDetectados":[{"entrada":"","canonico":""}] } }',
 "'opciones' y 'propuestas' pueden ir vacías. Con estado 'pregunta', incluye en 'producto' lo ya construido (puede ir parcial). Cuando el usuario ajuste algo, devuelve el producto COMPLETO actualizado. En estado 'ok' el producto debe estar completo y definitivo.",
 ].join("\n");
 
@@ -809,6 +810,17 @@ export default function App({ onSalir }) {
   const escribirProducto = (clave, textoJson) => storage.set(clave, textoJson);
   const aprenderDe = (apActual) => (item, props) => registrarAprendizaje(wsId, item, props, apActual);
 
+  /* PREGUNTAR ANTES DE CREAR (solo chat interactivo). Cuando la IA marca
+     categoriaNueva/familiaNueva, se ofrece reutilizar una existente ANTES de
+     guardar — la prevención en el origen. La similitud se calcula contra el
+     catálogo del NEGOCIO ACTIVO (categoriasSimilares/familiasSimilares operan
+     solo sobre `catalogo`, nunca cruzan negocios: separación de la Fase 1b). */
+  function reclasificar(patch) {
+    const np = { ...producto, ...patch };
+    setProducto(np);
+    setValidacion(validar(np, catalogo));
+  }
+
   async function confirmar() {
     if (!producto || !validacion || !validacion.ok) return;
     /* ANTES: la escritura y el aprendizaje compartían un mismo `try`. Si el
@@ -1000,7 +1012,12 @@ export default function App({ onSalir }) {
   /* ---------------- v6: Auditoría del catálogo ---------------- */
   function ejecutarAuditoria() {
     if (!catalogo.length) { setAviso({ tipo: "err", texto: "No hay productos que auditar en " + ws.submarca + "." }); return; }
-    const hallazgos = auditarCatalogo(catalogo);
+    /* Se fusionan DOS auditorías: la de FORMATO (auditarCatalogo, congelada) y
+       la de CLASIFICACIÓN (auditarClasificacion, nueva y aparte — ver
+       clasificacion.js). La de clasificación viene ordenada por confianza:
+       los cruces con categoría genérica/material (alta confianza) primero, los
+       borderline (revisar) después. */
+    const hallazgos = auditarCatalogo(catalogo).concat(auditarClasificacion(catalogo));
     setAudit({ hallazgos, fecha: new Date(), total: catalogo.length });
     setAuditAbierta(true); setAuditTipo("");
   }
@@ -1255,7 +1272,10 @@ export default function App({ onSalir }) {
                  falla el aprendizaje, el progreso o el latido, la línea sigue
                  hecha y retomar no la reprocesa ni la vuelve a cobrar. */
               estado.hechas.push(i);
-              const reg = { i, linea, nombre: g.item.nombre, referencia: g.item.referencia, avisos: g.avisos };
+              const reg = { i, linea, nombre: g.item.nombre, referencia: g.item.referencia, avisos: g.avisos,
+                // Marcas honestas de la IA: se registran para el reporte, sin UI
+                // nueva. En lote NO se pregunta (eso es solo del chat); se anota.
+                categoriaNueva: !!g.item.categoriaNueva, familiaNueva: !!g.item.familiaNueva };
               estado.guardados.push(reg);
               seguidos = 0;
               /* PRECIO DE LA FILA — local, sin gastar un token: la matemática es
@@ -1650,7 +1670,8 @@ export default function App({ onSalir }) {
                 {(lote.resultados.ok.length + lote.resultados.pendientes.length + lote.resultados.errores.length) > 0 && (
                   <div className="mt-2 space-y-1 text-xs">
                     {lote.resultados.ok.length > 0 && (() => { const conAv = lote.resultados.ok.filter((o) => o.avisos > 0).length;
-                      return <div style={{ color: C.green }} className="font-medium">✓ {lote.resultados.ok.length} guardados{conAv ? " · " + conAv + " con avisos de formato (revísalos con la Auditoría del catálogo)" : ""}</div>; })()}
+                      const conNueva = lote.resultados.ok.filter((o) => o.item && (o.item.categoriaNueva || o.item.familiaNueva)).length;
+                      return <div style={{ color: C.green }} className="font-medium">✓ {lote.resultados.ok.length} guardados{conAv ? " · " + conAv + " con avisos de formato" : ""}{conNueva ? " · " + conNueva + " propusieron clasificación nueva (revísalos en el reporte)" : ""}</div>; })()}
 
                     {!lote.procesando && (
                       <button onClick={descargarReporteLote} style={btn(C.white, C.navy)} className="px-2 py-1 text-xs font-medium flex items-center gap-1 in-hover">
@@ -1807,10 +1828,42 @@ export default function App({ onSalir }) {
                     <ul className="list-disc pl-5 space-y-1">{validacion.errores.map((e, i) => <li key={i}>{e}</li>)}</ul>
                   </div>
                 )}
-                <button onClick={confirmar} disabled={!validacion || !validacion.ok}
-                  style={{ ...btn(validacion && validacion.ok ? C.green : C.line, C.white), width: "100%" }}
+                {/* PREGUNTAR ANTES DE CREAR: si la IA propuso categoría y/o
+                    familia nuevas, se ofrece reutilizar una existente. Cubre
+                    LAS DOS cuando ambas vienen marcadas. */}
+                {(producto.categoriaNueva || producto.familiaNueva) && (() => {
+                  const simCat = producto.categoriaNueva ? categoriasSimilares(catalogo, producto.categoria) : [];
+                  const simFam = producto.familiaNueva ? familiasSimilares(catalogo, producto.familia) : [];
+                  return (
+                    <div style={{ background: C.amberbg, color: C.amber, border: "1px solid " + C.amber, borderRadius: 8 }} className="mt-3 p-3 text-xs in-fade">
+                      <div className="font-semibold flex items-center gap-1 mb-1"><AlertTriangle size={13} />
+                        {producto.categoriaNueva && producto.familiaNueva ? "Categoría y familia nuevas" : producto.categoriaNueva ? "Categoría nueva" : "Familia nueva"}
+                      </div>
+                      {producto.categoriaNueva && (
+                        <div className="mb-2">
+                          <div>«<b>{producto.categoria}</b>» no existe aún en {ws.submarca}. ¿La creamos o encaja en una existente?</div>
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {simCat.map((c) => <button key={c} onClick={() => reclasificar({ categoria: c, categoriaNueva: false })} style={btn(C.white, C.navy)} className="px-2 py-0.5 in-hover">{c}</button>)}
+                            <button onClick={() => reclasificar({ categoriaNueva: false })} style={btn(C.amber, C.white)} className="px-2 py-0.5 font-semibold in-hover">Crear «{producto.categoria}» nueva</button>
+                          </div>
+                        </div>
+                      )}
+                      {producto.familiaNueva && (
+                        <div>
+                          <div>La familia «<b>{producto.familia}</b>» no existe aún en {ws.submarca}. ¿La creamos o encaja en una existente?</div>
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {simFam.map((f) => <button key={f} onClick={() => reclasificar({ familia: f, familiaNueva: false })} style={btn(C.white, C.navy)} className="px-2 py-0.5 in-hover">{f}</button>)}
+                            <button onClick={() => reclasificar({ familiaNueva: false })} style={btn(C.amber, C.white)} className="px-2 py-0.5 font-semibold in-hover">Crear «{producto.familia}» nueva</button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+                <button onClick={confirmar} disabled={!validacion || !validacion.ok || producto.categoriaNueva || producto.familiaNueva}
+                  style={{ ...btn(validacion && validacion.ok && !producto.categoriaNueva && !producto.familiaNueva ? C.green : C.line, C.white), width: "100%" }}
                   className="mt-3 py-2 text-sm font-semibold disabled:cursor-not-allowed flex items-center justify-center gap-1 in-hover">
-                  <Check size={16} />Confirmar y guardar</button>
+                  <Check size={16} />{(producto.categoriaNueva || producto.familiaNueva) ? "Resuelve la clasificación para guardar" : "Confirmar y guardar"}</button>
               </div>
             )}
           </section>

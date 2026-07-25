@@ -1,0 +1,103 @@
+/* ============================================================================
+   BATERÍA DE CLASIFICACIÓN — higiene de clasificación (client/src/lib/clasificacion.js)
+   ----------------------------------------------------------------------------
+   Primera batería committeada para un módulo lib/ nuevo. Nace del refuerzo de
+   prompt: el bug real "BROCHA en dos familias" vivió solo en capturas, nunca en
+   un archivo del proyecto. Aquí queda como caso dorado permanente.
+
+   Casos SINTÉTICOS a propósito: no depende del .xlsx del catálogo real (que
+   vive fuera del repo). La corrida contra el catálogo real es verificación
+   aparte, reportada, no committeada.
+
+   `clasificacion.js` es ESM; este archivo es CommonJS (como las otras baterías,
+   para no poner "type":"module" y romperlas). Se importa con import() dinámico.
+   ============================================================================ */
+
+(async () => {
+  const C = await import("./client/src/lib/clasificacion.js");
+  let pass = 0, fail = 0;
+  const ok = (n, c, x) => { if (c) { pass++; console.log("  ✓ " + n); } else { fail++; console.log("  ✗ " + n + (x !== undefined ? "  -> " + JSON.stringify(x) : "")); } };
+
+  console.log("— CONCEPTO BASE: colapsa medidas y marcas, no el tipo —");
+  ok('BROCHA SINTÉTICA GOYA 1" -> "BROCHA SINTETICA"', C.conceptoBase('BROCHA SINTÉTICA GOYA 1"') === "BROCHA SINTETICA", C.conceptoBase('BROCHA SINTÉTICA GOYA 1"'));
+  ok('BROCHA SINTÉTICA 1/2" -> "BROCHA SINTETICA" (misma base pese a la medida)', C.conceptoBase('BROCHA SINTÉTICA 1/2"') === "BROCHA SINTETICA", C.conceptoBase('BROCHA SINTÉTICA 1/2"'));
+  ok("PANEL LED 18W y PANEL LED 24W comparten base", C.conceptoBase("PANEL LED REDONDO 18W") === C.conceptoBase("PANEL LED REDONDO 24W"));
+  ok("la medida y el Kelvin no entran en la base", C.conceptoBase("BOMBILLO LED E27 9W 6500K") === "BOMBILLO LED", C.conceptoBase("BOMBILLO LED E27 9W 6500K"));
+  ok("tipos distintos NO colapsan (ALAMBRE vs CABLE)", C.conceptoBase("ALAMBRE THHN 12") !== C.conceptoBase("CABLE ENCAUCHETADO 3X12"));
+
+  console.log("— EL CASO BROCHA (caso dorado): dispara la señal —");
+  const brocha = [
+    { nombre: 'BROCHA SINTÉTICA GOYA 1"', categoria: "HERRAMIENTAS DE PINTURA", familia: "HERRAMIENTAS", id: "b1" },
+    { nombre: 'BROCHA SINTÉTICA 1/2"', categoria: "PINTURAS Y ACABADOS", familia: "PINTURAS", id: "b2" },
+  ];
+  const dup = C.duplicadoEntreCategorias(brocha);
+  ok("mismo concepto en dos categorías -> se marca", dup.length >= 1, dup.map((h) => h.detalle));
+  ok("el hallazgo apunta al producto y nombra la otra categoría",
+     dup[0] && dup[0].p && /HERRAMIENTAS DE PINTURA|PINTURAS Y ACABADOS/.test(dup[0].detalle), dup[0]);
+  ok("ninguna de las dos es genérica -> confianza REVISAR (el humano decide cuál es la buena)",
+     dup.every((h) => h.confianza === "revisar"), dup.map((h) => h.confianza));
+
+  console.log("— REUSAR vs CREAR (el analog determinista del boolean de la IA) —");
+  /* El boolean categoriaNueva lo pone la IA (se verifica en navegador con el
+     modelo vivo). Aquí se prueba el detector que lo respalda: un producto casi
+     igual a uno existente encuentra su categoría; uno distinto, no. */
+  const cat = [
+    { nombre: "PANEL LED REDONDO 18W", categoria: "PANELES LED", familia: "ILUMINACIÓN", id: "1" },
+    { nombre: "BOMBILLO LED E27 9W", categoria: "BOMBILLOS LED", familia: "ILUMINACIÓN", id: "2" },
+    { nombre: "CABLE ENCAUCHETADO 3X12", categoria: "CABLES", familia: "CABLES Y CONDUCTORES", id: "3" },
+  ];
+  ok("«PANELES LED SLIM» (casi igual) sugiere «PANELES LED» -> reusar", C.categoriasSimilares(cat, "PANELES LED SLIM").includes("PANELES LED"), C.categoriasSimilares(cat, "PANELES LED SLIM"));
+  ok("«ADHESIVOS» (nada que ver) no sugiere ninguna existente -> crear", C.categoriasSimilares(cat, "ADHESIVOS").length === 0, C.categoriasSimilares(cat, "ADHESIVOS"));
+  ok("familiasSimilares también funciona", C.familiasSimilares(cat, "ILUMINACIÓN DECORATIVA").includes("ILUMINACIÓN"), C.familiasSimilares(cat, "ILUMINACIÓN DECORATIVA"));
+
+  console.log("— AISLAMIENTO POR NEGOCIO (Fase 1b): solo el catálogo dado —");
+  ok("las sugerencias salen SOLO del catálogo pasado, no inventadas",
+     C.categoriasSimilares(cat, "PANELES LED SLIM").every((c) => cat.some((p) => p.categoria === c)));
+  ok("catálogo vacío no sugiere nada (no hay de dónde)", C.categoriasSimilares([], "PANELES LED").length === 0);
+
+  console.log("— CONFIANZA: genérica/material = ALTA y primero —");
+  const conGenerica = [
+    { nombre: "TUBO CONDUIT EMT 1/2", categoria: "EMT", familia: "CANALIZACIÓN", id: "g1" },
+    { nombre: "TUBO CONDUIT PVC 1/2", categoria: "TUBERÍA CONDUIT", familia: "CANALIZACIÓN", id: "g2" },
+    { nombre: "TUBO CONDUIT PVC 3/4", categoria: "TUBERÍA CONDUIT", familia: "CANALIZACIÓN", id: "g3" },
+  ];
+  const dg = C.duplicadoEntreCategorias(conGenerica);
+  ok("el cruce con EMT (material) sale con confianza ALTA", dg.some((h) => h.confianza === "alta"), dg.map((h) => h.confianza));
+  ok("y va PRIMERO (alta antes que revisar)", dg.length === 0 || dg[0].confianza === "alta", dg[0]);
+  ok("el detalle de alta explica que la genérica no clasifica", dg[0] && /no clasifica/.test(dg[0].detalle), dg[0] && dg[0].detalle);
+
+  /* Caso dorado nacido de un bug hallado probando en navegador: con EMPATE 1-1
+     entre una categoría propia y una genérica, la genérica NO puede ganar como
+     destino — señalaría el producto bien archivado como el sospechoso, al revés. */
+  const empate = [
+    { nombre: "PANEL LED REDONDO 18W", categoria: "PANELES LED", familia: "ILUMINACIÓN", id: "e1" },
+    { nombre: "PANEL LED CUADRADO 24W", categoria: "ELÉCTRICOS", familia: "ILUMINACIÓN", id: "e2" },
+  ];
+  const de = C.duplicadoEntreCategorias(empate);
+  ok("en empate, el sospechoso es el de la categoría GENÉRICA (no al revés)",
+     de.length === 1 && de[0].p.id === "e2" && de[0].confianza === "alta", de.map((h) => ({ id: h.p.id, conf: h.confianza })));
+  ok("y el destino propuesto es la categoría que sí clasifica", de[0] && /«PANELES LED»/.test(de[0].detalle), de[0] && de[0].detalle);
+
+  console.log("— CATEGORÍAS DELGADAS —");
+  const delgadas = [
+    { nombre: "PROGRAMADOR DIGITAL", categoria: "PROGRAMADORES", familia: "CONTROL", id: "d1" },
+    { nombre: "PROGRAMADOR SEMANAL", categoria: "PROGRAMADORES", familia: "CONTROL", id: "d2" },
+    { nombre: "MEDIDOR SOLITARIO", categoria: "MEDIDORES", familia: "CONTROL", id: "d3" },
+    { nombre: "PANEL 1", categoria: "PANELES LED", familia: "ILUMINACIÓN", id: "d4" },
+    { nombre: "PANEL 2", categoria: "PANELES LED", familia: "ILUMINACIÓN", id: "d5" },
+    { nombre: "PANEL 3", categoria: "PANELES LED", familia: "ILUMINACIÓN", id: "d6" },
+  ];
+  const del = C.categoriasDelgadas(delgadas, 2);
+  ok("categoría de 1 producto se marca (MEDIDORES)", del.some((h) => /MEDIDORES/.test(h.detalle)));
+  ok("categoría de 2 se marca (PROGRAMADORES)", del.some((h) => /PROGRAMADORES/.test(h.detalle)));
+  ok("categoría de 3 NO se marca (PANELES LED)", !del.some((h) => /PANELES LED/.test(h.detalle)));
+  ok("la de 1 producto es confianza alta", del.find((h) => /MEDIDORES/.test(h.detalle)).confianza === "alta");
+
+  console.log("— FORMA DE LOS HALLAZGOS: encaja en el panel {tipo, p, detalle} —");
+  const todos = C.auditarClasificacion(conGenerica.concat(delgadas));
+  ok("cada hallazgo trae tipo, p y detalle", todos.every((h) => h.tipo && h.p && typeof h.detalle === "string"), todos[0]);
+  ok("los tipos son los esperados", todos.every((h) => ["Duplicado entre categorías", "Categoría con pocos productos"].includes(h.tipo)));
+
+  console.log("\nRESULTADO: " + pass + " ✓ / " + fail + " ✗");
+  process.exit(fail ? 1 : 0);
+})().catch((e) => { console.error("ERROR en la batería:", e); process.exit(1); });

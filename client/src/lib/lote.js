@@ -117,12 +117,15 @@ export function hojasDelReporte(estado) {
          ESTADO_PRECIO dice por qué falta cuando falta — «sin margen» y «sin
          costo» no son lo mismo, y ninguno es un fallo del producto. */
       nombre: "GUARDADOS",
-      header: ["LINEA", "NOMBRE", "REFERENCIA", "AVISOS_DE_FORMATO", "PRECIO", "ESTADO_PRECIO"],
+      header: ["LINEA", "NOMBRE", "REFERENCIA", "AVISOS_DE_FORMATO", "PRECIO", "ESTADO_PRECIO", "CATEGORIA_NUEVA", "FAMILIA_NUEVA"],
       filas: (estado.guardados || []).map((g) => ({
         LINEA: g.linea || "", NOMBRE: g.nombre || "", REFERENCIA: g.referencia || "",
         AVISOS_DE_FORMATO: g.avisos || 0,
         PRECIO: g.precio !== undefined && g.precio !== null ? g.precio : "",
         ESTADO_PRECIO: g.estadoPrecio || "",
+        // Marcas de la IA: qué productos propusieron clasificación nueva.
+        CATEGORIA_NUEVA: g.categoriaNueva ? "sí" : "",
+        FAMILIA_NUEVA: g.familiaNueva ? "sí" : "",
       })),
     },
     {

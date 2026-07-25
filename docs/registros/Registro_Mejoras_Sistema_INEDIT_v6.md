@@ -141,6 +141,26 @@ Rangos = un producto (guion en nombre, barra en referencia) · modelo tras la ma
 - **El margen se resuelve en orden explícito** —fila → categoría → sin precio con motivo— y nunca se supone. Verificado de punta a punta: de 4 filas, 2 con precio (una con el margen de la fila, otra heredado de la categoría) y 2 sin él (`sin costo`, `sin margen`), con las **4 contadas como guardadas** y **0 llamadas extra a la IA**: la matemática es local.
 - **El reporte gana `PRECIO` y `ESTADO_PRECIO`** en GUARDADOS. Se decidió cambiarlo en vez de dejar el precio en una consulta aparte porque el reporte existe para revisar el lote de un vistazo; obligar a cruzarlo con otra fuente lo haría inútil para lo que se creó.
 
+## 16. Refuerzo de prompt — prevención en el origen + red de auditoría
+
+- **El bug BROCHA en su versión completa.** "BROCHA" clasificada en dos familias tenía tres frentes: prevenirlo en el origen, afilar la regla, y una red que cace lo colado. Los tres se atacan aquí.
+- **Dos booleanos livianos en el contrato de la IA** (`categoriaNueva`, `familiaNueva`): la IA marca honestamente cuándo propone algo que NO existe ya en el negocio. En el **chat** eso dispara "preguntar antes de crear" con las 2–3 categorías/familias existentes más parecidas (similitud calculada contra el catálogo del **negocio activo**, nunca de la empresa entera — separación de la 1b); cubre **las dos** cuando ambas vienen marcadas. En **lote** no se pregunta: se anota en dos columnas del reporte que ya existe (`CATEGORIA_NUEVA`/`FAMILIA_NUEVA`) y en el resumen ("N propusieron clasificación nueva"), sin UI nueva.
+- **Calibre de la categoría, afilado en `RULE_BASE`.** Antes solo prohibía lo genérico; ahora también lo demasiado específico: la categoría no lleva medida, marca ni variante (`PANELES LED 18W`, `PANELES LEXMANA`, `BROCHA 1/2` son categorías mal calibradas). Dos productos que solo difieren en medida/marca/color/potencia van en la MISMA categoría. **Cambio deliberado de `RULE_BASE`** (el prefijo cacheado): invalida la caché una vez, se rellena sola. Diff revisado, solo tres ediciones.
+- **La señal que caza BROCHA no era ninguna de las dos pedidas.** «Pocos productos» y «recientes» no la cazan; «recientes» además no es computable (no hay timestamp de categoría — ver hallazgo). Lo que la caza es el **concepto base**: mismo producto base (2 primeras palabras significativas, sin medidas) en categorías distintas. Vive en `client/src/lib/clasificacion.js` (puro, aparte de `auditarCatalogo` que está congelado y duplicado). Es **advisory**: sugiere, el humano confirma.
+- **La confianza tiene efecto visible:** cruces cuya categoría es genérica/material (ELÉCTRICOS, EMT, PVC, NAVIDAD…) salen `alta` y **primero**; los borderline (SOLAR vs no-solar), `revisar`, después. En empate, la genérica **nunca** es el destino (bug hallado probando: señalaba el producto bien archivado como el sospechoso — corregido y con caso dorado).
+- **Deuda real del catálogo, no solo prueba:** la señal sobre el catálogo real de Eléctricos (1.441) arroja **11 cruces** (BOMBILLO LED en NAVIDAD, TUBO/UNIÓN/CURVA/CONECTOR CONDUIT partidos entre EMT y PVC, REGLETA en ELÉCTRICOS, etc.) + 1 categoría delgada (PROGRAMADORES) — entregados aparte para corregir producto por producto.
+- **Primera batería committeada para un módulo `lib/`:** `test_clasificacion.js` (añadida a `npm test`), con el par BROCHA reconstruido como caso dorado permanente — lo que a BROCHA le faltó.
+
+---
+
+## Hallazgos probando el asistente desplegado
+
+> **Para qué.** Los bugs que aparecen **usando el asistente en vivo** (no leyendo el código) deben quedar aquí, no solo en capturas o en el chat de análisis. El caso BROCHA vivió meses solo en pantallazos; esta sección existe para que eso no se repita. Cada hallazgo: **fecha · input verbatim · observado · esperado · estado**. Si es reducible a regla determinista, además se vuelve caso dorado en la batería que corresponda.
+
+| Fecha | Input (verbatim) | Observado | Esperado | Estado |
+|---|---|---|---|---|
+| (histórico) | `BROCHA SINTÉTICA GOYA 1"` y `BROCHA SINTÉTICA 1/2"` en negocios/momentos distintos | La misma brocha quedó en dos familias: `HERRAMIENTAS DE PINTURA` y `PINTURAS Y ACABADOS` | Reutilizar la categoría existente; no crear una gemela | **Capturado** como caso dorado en `test_clasificacion.js`; la señal `duplicadoEntreCategorias` lo detecta. Prevención en el origen añadida (booleanos + preguntar antes de crear). |
+
 ---
 
 *Gobernanza (Parte XVI): al integrar estos cambios al estándar (fase de partes que sigue), se documentan como normas o apéndice con fecha. El asistente queda congelado en V1 con este lote aplicado, hasta previo aviso.*
