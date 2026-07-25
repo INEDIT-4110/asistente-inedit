@@ -160,6 +160,7 @@ Rangos = un producto (guion en nombre, barra en referencia) · modelo tras la ma
 | Fecha | Input (verbatim) | Observado | Esperado | Estado |
 |---|---|---|---|---|
 | (histórico) | `BROCHA SINTÉTICA GOYA 1"` y `BROCHA SINTÉTICA 1/2"` en negocios/momentos distintos | La misma brocha quedó en dos familias: `HERRAMIENTAS DE PINTURA` y `PINTURAS Y ACABADOS` | Reutilizar la categoría existente; no crear una gemela | **Capturado** como caso dorado en `test_clasificacion.js`; la señal `duplicadoEntreCategorias` lo detecta. Prevención en el origen añadida (booleanos + preguntar antes de crear). |
+| 2026-07-22 | Auditoría con un cruce 1-1: `PANEL LED REDONDO 18W` en `PANELES LED` y `PANEL LED CUADRADO 24W` en `ELÉCTRICOS` (genérica) | La señal eligió `ELÉCTRICOS` como destino (empate de conteo) y marcó como sospechoso el producto **bien** archivado en `PANELES LED` — al revés | En empate, la categoría genérica/material nunca es el destino: el sospechoso es el de la genérica | **Corregido** (desempate por no-genérica en `duplicadoEntreCategorias`) y fijado como **caso dorado** en `test_clasificacion.js`. Hallado probando en navegador durante la Fase 4c. |
 
 ---
 
