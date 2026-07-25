@@ -15,6 +15,8 @@ El propio Sistema Maestro separa sus reglas en dos categorías, y esta skill res
 - **§2 — En reforma (Parte IV, VI/VII, X).** Estas SÍ están en revisión activa ahora mismo. Los detalles finos pueden cambiar. Para cualquier caso límite en estos temas, **verifica contra `docs/SISTEMA_MAESTRO_V1.md` antes de aplicar** — no confíes en un resumen memorizado de esta skill para el detalle fino.
 - **§3 — Ya implementado y probado.** Lo que hoy vive en `RULE_BASE` (`client/src/App.jsx`) y pasó las 36 pruebas de `validador_v6.js`. Es la verdad operativa de lo que el asistente hace en producción, distinta del texto narrativo del documento.
 
+> **Nota (Fase 4c):** la higiene de clasificación —detectar el mismo concepto base en categorías distintas (el cazador del bug BROCHA), categorías genéricas/material, categorías delgadas— vive en `client/src/lib/clasificacion.js` (`auditarClasificacion`), **aparte** de `auditarCatalogo` (que es higiene de FORMATO y está congelada). La prevención en el origen (booleanos `categoriaNueva`/`familiaNueva` + preguntar antes de crear) también es de esa fase. Casos dorados en `test_clasificacion.js`.
+
 **Si algo de §1/§2 contradice lo que ves en §3 (el código real), o el documento fuente cambió y esta skill quedó vieja: dilo explícitamente en tu respuesta, no lo resuelvas solo.** El Sistema Maestro lo mantiene Sebastián en el chat de análisis; tú avisas la discrepancia, él decide.
 
 ---

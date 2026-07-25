@@ -11,9 +11,10 @@ CLAUDE.md                 ← este archivo (raíz, en MAYÚSCULAS)
 package.json · .gitignore · .env.example · README.md
 validador_v6.js · test_validador.js        ← el estándar ejecutable (no se tocan)
 calculadora_margen.js · test_calculadora.js ← el motor de precio (no se tocan)
-client/src/App.jsx · client/src/lib/       ← la app React (storage.js · asistente.js)
-server/index.js · server/db.js · server/routes/   ← auth.js · kv.js · asistente.js
-docs/                                      ← documentación (ARRANQUE, SISTEMA_MAESTRO_V1, registros/)
+test_paridad.js · test_clasificacion.js · test_papelera.js  ← baterías que sí crecen por fase
+client/src/App.jsx · client/src/lib/       ← la app React. lib/: storage · asistente · planes · prevuelo · plantillas · producto · precio · clasificacion · lote · papelera
+server/index.js · server/db.js · server/planes.js · server/techo.js · server/routes/  ← routes: auth · kv · asistente · uso
+docs/                                      ← documentación (ARRANQUE, SISTEMA_MAESTRO, ESPECIFICACION_CALCULADORA, registros/)
 .claude/skills/ · .claude/commands/        ← herramientas del equipo (SÍ van a git)
 ```
 **Raíz = lo ejecutable · `docs/` = lo que se lee.** Los archivos nuevos siguen esa lógica: código a su carpeta, documentos a `docs/`, bitácoras a `docs/registros/`.
@@ -21,10 +22,10 @@ docs/                                      ← documentación (ARRANQUE, SISTEMA
 ### Las dos carpetas `.claude` — no confundirlas
 | Carpeta | Qué es | ¿Va a git? |
 |---|---|---|
-| **`.claude/`** (con punto, **dentro del repo**) | Herramientas **compartidas por el equipo**: `skills/` (guías que Code activa solo) y `commands/` (atajos `/diagnostico`, `/verificar`, `/pr-borrador`). Quien clone el repo las tiene. | **Sí.** Se versiona y se revisa como el código. *(Excepción: `.claude/settings.local.json` está en `.gitignore` — son preferencias de cada máquina.)* |
+| **`.claude/`** (con punto, **dentro del repo**) | Herramientas **compartidas por el equipo**: `skills/` (guías que Code activa solo) y `commands/` (atajos `/diagnostico`, `/verificar`, `/pr-borrador`, `/mantenimiento-proyecto`). Quien clone el repo las tiene. | **Sí.** Se versiona y se revisa como el código. *(Excepción: `.claude/settings.local.json` está en `.gitignore` — son preferencias de cada máquina.)* |
 | **`~/.claude/`** (en la carpeta de usuario) | La **memoria automática personal** de cada máquina y su configuración local. | **Nunca.** Está fuera del repo; no se sube ni se comparte. |
 
-**Criterio para crear una skill nueva** (no es libre): solo se justifica si (a) se va a repetir en casi **cada** sesión futura, y (b) ahorra más tokens extraída que escrita en prosa. Si no cumple **ambas**, va como línea en el Registro de Mejoras, no como skill. Mantener el total entre **8 y 12**; auditar cada mes y eliminar las que no se hayan disparado en 30 días.
+**Criterio para crear una skill nueva** (no es libre): solo se justifica si (a) se va a repetir en casi **cada** sesión futura, y (b) ahorra más tokens extraída que escrita en prosa. Si no cumple **ambas**, va como línea en el Registro de Mejoras, no como skill. Mantener el total entre **8 y 12**. La auditoría periódica la corre el comando `/mantenimiento-proyecto` — y **por juicio, no por telemetría**: Claude Code no expone cuántas veces se disparó cada skill, así que la regla de "eliminar la no usada en 30 días" se estima y se **marca para decisión**, nunca se auto-elimina. (Mantener una skill al día es una acción deliberada; por eso es comando, no skill.)
 
 ## Reglas permanentes (NO se rompen)
 - **Español** en todo (código, comentarios, UI, documentos).
