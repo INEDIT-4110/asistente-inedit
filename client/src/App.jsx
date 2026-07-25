@@ -968,7 +968,10 @@ export default function App({ onSalir }) {
     setPapelera(papelera.filter((p) => !rest.has(p.id)));
     setSelPap((prev) => { const n = new Set(prev); for (const id of restaurados) n.delete(id); return n; });
     let txt = restaurados.length + " restaurado(s).";
-    if (choques.length) txt += " " + choques.length + " no se pudo(ieron): referencia ya existente — " + choques[0].motivo;
+    /* Cita la norma de VERIFICACIÓN exacta (IN-11-08, Parte XI), no solo la
+       parte del principio. El mensaje del validador congelado dice "Parte V";
+       este es MÍO, así que usa el código preciso. */
+    if (choques.length) txt += " " + choques.length + " no se pudo(ieron) restaurar: su referencia ya existe en el catálogo (unicidad, IN-11-08) — p. ej. «" + choques[0].nombre + "». Edítala antes de restaurar.";
     if (fallidos.length) txt += " " + fallidos.length + " fallaron por conexión.";
     setAviso({ tipo: (choques.length || fallidos.length) ? "err" : "ok", texto: txt });
   }

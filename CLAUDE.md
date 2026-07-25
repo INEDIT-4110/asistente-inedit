@@ -34,6 +34,7 @@ docs/                                      ← documentación (ARRANQUE, SISTEMA
 - **Secretos solo en variables de Railway**, nunca en el repo. `.env` va en `.gitignore`; verificar con `git status` que nunca aparezca.
 - **Una sola fuente de verdad:** tras el port, el asistente vive **solo** en `client/src/App.jsx`. No mantener copias paralelas del mismo código.
 - **Asistente congelado en V1.** Disciplina: **muestra el plan y espera el OK antes de construir**.
+- **Mover no puede perder (aislamiento de escrituras).** Cuando una operación traslada un dato entre dos claves (`cat:`→`trash:` al borrar, `trash:`→`cat:` al restaurar, o cualquier mover futuro), se **escribe en el destino seguro ANTES de borrar del origen**. Si el segundo paso falla, el dato queda visible en ambos lados (corregible), nunca perdido. Y todo efecto secundario posterior a una escritura exitosa (aprender, calcular precio, guardar progreso) va **aislado**: su fallo no puede deshacer ni negar la escritura que sí ocurrió. Aplicado en las Fases 2b, 3, 4b y 5; regla para toda escritura nueva.
 
 ## Índice de archivos — lee SOLO lo que la tarea necesite
 | Ruta | Qué contiene | Cuándo leerlo |
