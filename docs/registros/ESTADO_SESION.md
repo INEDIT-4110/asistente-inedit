@@ -9,6 +9,7 @@
 
 - **Rama:** `dev` (upstream `origin/dev`). **Todo se acumula en el PR #2** hacia `main` — una sola rama hasta cerrar las 7 fases; nada se fusiona a `main` sin OK del usuario.
 - **Railway:** proyecto `gentle-tenderness`, entorno `production`, servicio `asistente-inedit`. El despliegue se dispara por push a `main` (aún no fusionado); la BD Postgres solo escucha en la red interna. **Nota de entorno (2026-07-27):** en esta máquina `railway ssh`/`railway connect --tunnel-only` enrutan al gateway de gestión (canal SSH no soportado) y la BD no tiene proxy TCP público → no se puede alcanzar la BD de Railway desde aquí. La verificación de SQL concurrente se hizo contra un **Postgres real local** (`embedded-postgres`, motor 18.4): la semántica de `FOR UPDATE`/READ COMMITTED es del motor, idéntica a la de Railway.
+  - **⚠ AVISO PENDIENTE (no investigar ahora):** si `railway ssh`/el túnel **siguen sin funcionar** cuando toque **inspeccionar datos reales en producción** (tras el despliegue final), habrá que resolverlo entonces — candidatos: actualizar el CLI (`railway upgrade`), `railway setup agent`, o habilitar temporalmente el proxy TCP de Postgres con consentimiento. Se deja anotado a propósito; se aborda cuando ese momento llegue, no antes.
 - **Al cerrar la Fase 7:** búsqueda exhaustiva de errores/huecos/escenarios caóticos sobre el conjunto completo (Ultracode) **antes** de fusionar a `main`.
 
 ## Fases (paquete de 7)
@@ -24,13 +25,14 @@
 | **6.5 correcciones de importación** | ✅ **cerrada** (tope por tanda retomable, borrador persistente, faltaDiferenciador, plegado de acentos) |
 | 7 interfaz | ⏳ **siguiente** (no entrar en Plan hasta terminar el examen del Excel real) |
 
-## Lo que falta (en orden)
+## Lo que falta — ORDEN CONFIRMADO (nada se aloja en Railway antes de estos cuatro pasos)
 
-1. **Examen del Excel real de Ferretería INEDIT (600+ productos, creciendo) en un negocio de PRUEBA** — no en el real, para no contaminar el aprendizaje (48% del archivo está bajo categorías "cajón" de triage). Dos etapas:
-   - **Etapa 1 — solo pre-vuelo (SIN gastar tokens):** debe detectar los 9 nombres duplicados, **conservar** los 5 con precio distinto marcándolos `faltaDiferenciador`, y separar bien *sin precio* (102) de *sin marca* (368/372). La columna de precio del archivo es **`PRECIO_VENTA` = precio de venta, NUNCA costo** (no se mapea a `costoSinIva` ni entra a la calculadora como costo). Categoría y familia vienen **dadas por el dueño**: se respetan tal cual, el asistente no propone alternativas ni las marca como nuevas.
-   - **Etapa 2 — importación real** solo si la etapa 1 sale limpia.
-2. **En paralelo (lo hace el usuario):** ajuste de **IN-05-07** en el Sistema Maestro para la medida mixta `2"1/2` (hoy el estándar produce `2/1/2`, ambiguo con el rango). Cuando esté, alinear `RULE_BASE` (congelado) + validador inline + `validador_v6.js` (congelado) — cambio coordinado y aprobado. También espera el cambio de `RULE_BASE` para que el asistente **pregunte el dato diferenciador** en "mismo nombre, precio distinto".
-3. **Fase 7 — interfaz:** pulido (pendiente de detallar). No entrar en Plan hasta cerrar el examen.
+1. **Fase 7 — interfaz** (última de la tanda). Elementos acordados: identidad navy/cian + IBM Plex; panel de usuario con el plan y qué desbloquea; selector de modo de trabajo en **lenguaje de negocio** (Económico / Equilibrado / Máxima precisión); indicador de consumo de sesión; contador de caracteres en la descripción; "Guardar" instantáneo; mensaje claro en el **arranque en frío**.
+2. **Examen del Excel real de Ferretería (600+ productos, creciendo) en un negocio de PRUEBA** — no el real (48% bajo categorías "cajón" de triage; no contaminar el aprendizaje). **Etapa 1 — solo pre-vuelo, SIN tokens:** detectar los 9 duplicados, **conservar** los 5 con precio distinto (`faltaDiferenciador`), separar *sin precio* (102) de *sin marca* (368/372). `PRECIO_VENTA` = venta, **NUNCA** costo. Categoría/familia **dadas por el dueño** se respetan tal cual. **Etapa 2 — import real** solo si la 1 sale limpia.
+3. **Auditoría exhaustiva (Ultracode)** sobre el conjunto completo del PR #2.
+4. **Fusión a `main` + despliegue** (el push a `main` dispara el deploy).
+
+**En paralelo (lo hace el usuario):** ajuste de **IN-05-07** para la medida mixta `2"1/2` (hoy `2/1/2`, ambiguo con el rango) + cambio de `RULE_BASE` para que el asistente **pregunte el dato diferenciador** en "mismo nombre, precio distinto". Al llegar, alinear `RULE_BASE` (congelado) + validador inline + `validador_v6.js` (congelado) — coordinado y aprobado.
 
 ## Deuda diferida documentada
 

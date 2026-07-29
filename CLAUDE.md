@@ -35,7 +35,11 @@ docs/                                      ← documentación (ARRANQUE, SISTEMA
 - **Secretos solo en variables de Railway**, nunca en el repo. `.env` va en `.gitignore`; verificar con `git status` que nunca aparezca.
 - **Una sola fuente de verdad:** tras el port, el asistente vive **solo** en `client/src/App.jsx`. No mantener copias paralelas del mismo código.
 - **Asistente congelado en V1.** Disciplina: **muestra el plan y espera el OK antes de construir**.
-- **Mover no puede perder (aislamiento de escrituras).** Cuando una operación traslada un dato entre dos claves (`cat:`→`trash:` al borrar, `trash:`→`cat:` al restaurar, o cualquier mover futuro), se **escribe en el destino seguro ANTES de borrar del origen**. Si el segundo paso falla, el dato queda visible en ambos lados (corregible), nunca perdido. Y todo efecto secundario posterior a una escritura exitosa (aprender, calcular precio, guardar progreso) va **aislado**: su fallo no puede deshacer ni negar la escritura que sí ocurrió. Aplicado en las Fases 2b, 3, 4b y 5; regla para toda escritura nueva.
+- **Escritura segura — "mover no puede perder".** Principio permanente con **tres sabores**, ya repetido en aprendizaje, papelera e inventario; regla para toda escritura nueva:
+  1. **Mover entre dos claves:** cuando un dato se traslada (`cat:`→`trash:` al borrar, `trash:`→`cat:` al restaurar, o cualquier mover futuro), se **escribe en el destino seguro ANTES de borrar del origen**. Si el segundo paso falla, el dato queda visible en ambos lados (corregible), nunca perdido.
+  2. **Efecto secundario aislado:** todo lo que ocurre DESPUÉS de una escritura exitosa (aprender, calcular precio, guardar progreso del lote, guardar borrador) va **aislado** — su fallo no puede deshacer ni negar la escritura que sí ocurrió, ni marcar como error una línea ya guardada.
+  3. **Contador concurrente atómico:** un valor que dos sesiones pueden mover a la vez (inventario) se ajusta en **una sola sentencia** de Postgres con `FOR UPDATE` y `GREATEST(0,…)`, **nunca** leer-modificar-escribir — que pierde el update de la otra sesión. Medido: sin `FOR UPDATE`, 6/8 corridas concurrentes pierden un decremento; con él, 8/8 correctas.
+  - Aplicado en las Fases 2b, 3, 4b, 5 y 6; y en la 6.5 (borrador del lote, excedente retomable).
 
 ## Índice de archivos — lee SOLO lo que la tarea necesite
 | Ruta | Qué contiene | Cuándo leerlo |
