@@ -3,7 +3,8 @@ import * as XLSX from "xlsx";
 import { Send, Plus, Pencil, Trash2, Check, X, ChevronDown, ChevronRight,
   MessageSquare, Package, Building2, Upload, Download, Link2, AlertTriangle,
   ListPlus, Brain, Store, PlayCircle, RotateCcw, Search, ShieldCheck,
-  ClipboardList, GraduationCap, Layers, Hash, LogOut, Eye } from "lucide-react";
+  ClipboardList, GraduationCap, Layers, Hash, LogOut, Eye,
+  Copy, Sun, Moon, Undo2, Gauge, Lightbulb } from "lucide-react";
 import { storage, usoDeHoy, reserva, inventario as invApi } from "./lib/storage.js";
 import * as Lote from "./lib/lote.js";
 import { claveProducto, PREFIJO_PRODUCTOS, guardarProducto } from "./lib/producto.js";
@@ -19,7 +20,7 @@ import * as Calc from "@calculadora";
 import { llamadaAPI } from "./lib/asistente.js";
 import { PLANES, PLAN_POR_DEFECTO, PREFIJO_PLANES, clavePlan, normalizarPlan, slugEmpresa, puede, limite } from "./lib/planes.js";
 import * as Plantillas from "./lib/plantillas.js";
-import { revisar, indicesAExcluir, tiposExcluiblesPorDefecto, TIPOS, claveComparacion } from "./lib/prevuelo.js";
+import { revisar, indicesAExcluir, tiposExcluiblesPorDefecto, TIPOS, claveComparacion, MAX_DESCRIPCION as MAX_DESC } from "./lib/prevuelo.js";
 
 /* ============================================================================
    SISTEMA INEDIT — Asistente de Estandarización de Productos · V1
@@ -52,12 +53,38 @@ import { revisar, indicesAExcluir, tiposExcluiblesPorDefecto, TIPOS, claveCompar
      referencia desglosada en segmentos como firma visual.
    ============================================================================ */
 
+/* ============================================================================
+   IDENTIDAD INEDIT (Fase 7) — TOKENS, no colores sueltos.
+   ----------------------------------------------------------------------------
+   Colores REALES de la marca: negro #000000, blanco #FFFFFF, cian #07C7E7.
+   Cada token apunta a una variable CSS, así el MISMO `C.x` de siempre sirve en
+   los dos modos de uso — mostrador (claro) y bodega (oscuro) — sin tocar los
+   ~500 sitios que ya lo usan. Las variables se definen abajo en <style>.
+
+   CONTRASTE MEDIDO (WCAG 2.1, no estimado — ver la tabla en el <style>):
+   el cian puro sobre blanco da 2.03:1 y NO sirve como texto; por eso el cian
+   tiene DOS papeles separados: superficie (cian de fondo + texto negro, 10.33:1)
+   y texto sobre claro (`cianTxt` = #077E92, 4.76:1). Nunca cian puro como texto
+   sobre blanco.
+   ============================================================================ */
 const C = {
-  navy: "#1B2A4A", navyD: "#131F38", cyan: "#07C7E7", cyanD: "#0A9FBA", cyanSoft: "#E6F8FC",
-  ink: "#0E3A42", text: "#22343A", muted: "#5C6B70", white: "#FFFFFF",
-  paper: "#EFF4F7", line: "#CFDCE4", zebra: "#F2F7FA",
-  green: "#1E7A46", greenbg: "#E9F5EE", red: "#B23A48", redbg: "#F9ECEE",
-  amber: "#8A6A00", amberbg: "#FBF6E7",
+  /* --- Estructurales (cambian con el modo) --- */
+  text: "var(--texto)", ink: "var(--texto)", navy: "var(--texto)", navyD: "var(--texto)",
+  muted: "var(--texto-2)",
+  white: "var(--sup)",            // SUPERFICIE (tarjetas, campos). Ver `sobreMarca` para texto.
+  sup: "var(--sup)",              // mismo valor, nombre honesto: lo que es una superficie
+  paper: "var(--fondo)", zebra: "var(--sup-2)", line: "var(--linea)",
+  cyan: "var(--cian)",            // cian PURO: superficie/acento (texto negro encima)
+  cyanD: "var(--cian-txt)",       // cian TEXTO: legible sobre claro (#077E92) y sobre oscuro
+  cyanSoft: "var(--cian-suave)", cyanbg: "var(--cian-suave)",  // `cyanbg` se usaba SIN estar definida (fondo undefined): ahora existe
+  green: "var(--verde)", greenbg: "var(--verde-bg)",
+  red: "var(--rojo)", redbg: "var(--rojo-bg)",
+  amber: "var(--ambar)", amberbg: "var(--ambar-bg)",
+  /* --- Constantes de marca (IGUALES en los dos modos, a propósito) --- */
+  marca: "#000000",               // barra de marca: negro siempre
+  sobreMarca: "#FFFFFF",          // texto sobre la barra de marca: blanco siempre (21:1)
+  sobreCian: "#000000",           // texto sobre cian: negro siempre (10.33:1)
+  sobreSenal: "var(--sobre-senal)", // texto sobre botón de color: blanco en claro, negro en bodega
 };
 const F = {
   sans: "'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
@@ -446,6 +473,19 @@ export default function App({ onSalir }) {
   const [ofrecerCantidad, setOfrecerCantidad] = useState(null); // { id, nombre } tras guardar — SOLO chat interactivo
   const [confFijar, setConfFijar] = useState(null); // { id, nombre, actual, valor } confirmación ligera de "fijar a X"
   const [precios, setPrecios] = useState({});               // idProducto -> registro de precio
+  /* MODO DE USO (Fase 7): mostrador (claro) / bodega (oscuro). No es una
+     preferencia decorativa: en bodega mal iluminada el blanco total deslumbra.
+     Arranca por lo que diga el sistema y recuerda la elección de la persona. */
+  const [tema, setTema] = useState(() => {
+    try {
+      const g = localStorage.getItem("inedit:tema");
+      if (g === "bodega" || g === "mostrador") return g;
+    } catch (e) {}
+    try {
+      if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) return "bodega";
+    } catch (e) {}
+    return "mostrador";
+  });
   const scrollRef = useRef(null);
   const fileRef = useRef(null);
   const fileLoteRef = useRef(null);
@@ -460,6 +500,12 @@ export default function App({ onSalir }) {
     onR(); window.addEventListener("resize", onR);
     return () => window.removeEventListener("resize", onR);
   }, []);
+  /* El tema se aplica en la RAÍZ del documento (no en un div): así el fondo de
+     la página entera cambia y no queda un borde blanco deslumbrando en bodega. */
+  useEffect(() => {
+    try { document.documentElement.setAttribute("data-tema", tema); } catch (e) {}
+    try { localStorage.setItem("inedit:tema", tema); } catch (e) {}
+  }, [tema]);
   useEffect(() => { cargarWorkspaces(); cargarPlanes(); }, []);
   useEffect(() => { cargarNegocio(wsId); }, [wsId]);
   useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [chat, loading]);
@@ -1017,10 +1063,23 @@ export default function App({ onSalir }) {
     setCatalogo(catalogo.filter((p) => !quitar.has(p.id)));
     setPapelera(Papelera.ordenarPorUrgencia([...movidos, ...papelera]));
     setSelCat(new Set()); setDelId(null);
-    let txt = quitarDeCat.length + " enviado(s) a la papelera (restaurables " + Papelera.DIAS_RETENCION + " días).";
+    /* COPY: el aviso hace ECO de la acción. El botón dice "Enviar a la
+       papelera", así que el aviso dice "Enviado a la papelera" — no "operación
+       completada". Y trae DESHACER: quien se equivocó lo arregla aquí mismo,
+       sin ir a buscarlo a la papelera. Deshacer reutiliza `restaurarProductos`,
+       que ya re-valida y respeta "mover no puede perder". */
+    const nombres = movidos.map((p) => p.nombre).filter(Boolean);
+    let txt = quitarDeCat.length === 1
+      ? "Enviado a la papelera: " + (nombres[0] || "el producto") + "."
+      : "Enviados a la papelera: " + quitarDeCat.length + " productos.";
+    txt += " Se pueden restaurar durante " + Papelera.DIAS_RETENCION + " días.";
     if (enAmbos.length) txt += " " + enAmbos.length + " quedaron también en el catálogo (la base no confirmó el borrado); reintenta.";
     if (noEntraron.length) txt += " " + noEntraron.length + " no se pudieron mover.";
-    setAviso({ tipo: (enAmbos.length || noEntraron.length) ? "err" : "ok", texto: txt });
+    setAviso({
+      tipo: (enAmbos.length || noEntraron.length) ? "err" : "ok", texto: txt,
+      /* Solo se ofrece deshacer lo que de verdad se movió. */
+      deshacer: movidos.length ? { etiqueta: "Deshacer", ids: movidos.map((p) => p.id) } : null,
+    });
   }
 
   /* Restaurar. NO es un re-insert ciego: se revalida la referencia contra el
@@ -1707,22 +1766,67 @@ export default function App({ onSalir }) {
     <div style={{ background: C.paper, color: C.text, minHeight: "100vh", fontFamily: F.sans }}>
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap');
+        /* ===================================================================
+           TOKENS DE IDENTIDAD — negro / blanco / cian (los colores reales).
+           Todo número de contraste va MEDIDO (WCAG 2.1), no estimado.
+
+           MOSTRADOR (claro)                    BODEGA (oscuro)
+           texto negro/blanco .......... 21:1   blanco/negro ........... 21:1
+           secundario #6B6B6B ......... 5.33:1  #A3A3A3 ............... 8.33:1
+           cian TEXTO #077E92 ......... 4.76:1  #07C7E7 .............. 10.33:1
+           ámbar #9E6600 .............. 4.82:1  #F0A83C .............. 10.37:1
+           rojo  #B4232A .............. 6.53:1  #F06A6A ............... 6.97:1
+           verde #1E7A46 .............. 5.35:1  #57C98A .............. 10.13:1
+           negro sobre cian #07C7E7 .. 10.33:1  (por eso el cian nunca es texto
+           blanco sobre cian ......... 2.03:1 ✗  sobre blanco: no llega a 4.5)
+           =================================================================== */
+        :root {
+          --texto:#000000; --texto-2:#6B6B6B;
+          --fondo:#FFFFFF; --sup:#FFFFFF; --sup-2:#F7F7F7;
+          --linea:#D4D4D4; --linea-fuerte:#767676;
+          --cian:#07C7E7; --cian-txt:#077E92; --cian-suave:#F0FCFE;
+          --ambar:#9E6600; --ambar-bg:#FFF9EF;
+          --rojo:#B4232A;  --rojo-bg:#FDECEC;
+          --verde:#1E7A46; --verde-bg:#E7F6EE;
+          --sobre-senal:#FFFFFF;   /* texto sobre botón de color */
+          --sombra:0 1px 4px rgba(0,0,0,.10);
+        }
+        :root[data-tema="bodega"] {
+          --texto:#FFFFFF; --texto-2:#A3A3A3;
+          --fondo:#000000; --sup:#0F0F0F; --sup-2:#161616;
+          --linea:#404040; --linea-fuerte:#8A8A8A;
+          --cian:#07C7E7; --cian-txt:#07C7E7; --cian-suave:#04252C;
+          --ambar:#F0A83C; --ambar-bg:#241B08;
+          --rojo:#F06A6A;  --rojo-bg:#2A1212;
+          --verde:#57C98A; --verde-bg:#0D2B1C;
+          --sobre-senal:#000000;   /* sobre ámbar/rojo/verde claros de bodega */
+          --sombra:none;
+        }
+        html, body { background: var(--fondo); color: var(--texto); }
         @keyframes ineditDot { 0%,80%,100%{opacity:.25;transform:translateY(0)} 40%{opacity:1;transform:translateY(-3px)} }
         @keyframes ineditIn { from{opacity:0;transform:translateY(4px)} to{opacity:1;transform:none} }
         .in-fade { animation: ineditIn .25s ease both; }
-        .in-hover:hover { filter: brightness(.93); }
-        .in-row:hover { background: #F2F7FA; }
-        input:focus, textarea:focus, select:focus { outline: 2px solid #07C7E7; outline-offset: 1px; }
-        @media (prefers-reduced-motion: reduce) { .in-fade { animation: none; } }
+        .in-hover:hover { filter: brightness(1.08); }
+        .in-row:hover { background: var(--sup-2); }
+        /* Foco SIEMPRE visible (piso de calidad, no se anuncia: se cumple). */
+        input:focus, textarea:focus, select:focus, button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
+          outline: 2px solid var(--cian); outline-offset: 2px; border-radius: 4px;
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .in-fade { animation: none; }
+          * { transition: none !important; }
+        }
       `}</style>
 
-      {/* ======== ENCABEZADO (identidad navy + cian del Sistema Maestro) ======== */}
-      <header style={{ background: C.navy, color: C.white,
+      {/* ======== BARRA DE MARCA — negra en los DOS modos, a propósito ========
+          La marca es negro + blanco + cian. La barra no cambia con el tema:
+          es el ancla de identidad, lo único constante entre mostrador y bodega. */}
+      <header style={{ background: C.marca, color: C.sobreMarca,
         backgroundImage: "radial-gradient(rgba(7,199,231,0.16) 1px, transparent 1.6px)", backgroundSize: "20px 20px" }}
         className="px-5 pt-3 pb-2">
         <div className="flex items-center justify-between flex-wrap gap-3">
           <div className="flex items-center gap-3">
-            <div style={{ background: C.cyan, color: C.navy, borderRadius: 9, width: 34, height: 34 }}
+            <div style={{ background: C.cyan, color: C.sobreCian, borderRadius: 9, width: 34, height: 34 }}
               className="flex items-center justify-center shrink-0"><Package size={19} /></div>
             <div className="leading-tight">
               <div style={{ fontFamily: F.mono, letterSpacing: "0.08em" }} className="font-bold text-lg">SISTEMA&nbsp;INEDIT</div>
@@ -1732,7 +1836,7 @@ export default function App({ onSalir }) {
           <div className="flex items-center gap-2 flex-wrap">
             <Building2 size={16} style={{ color: C.cyan }} />
             <select value={wsId} onChange={(e) => cambiarNegocio(e.target.value)}
-              style={{ background: C.white, color: C.navy, borderRadius: 8, border: "none", maxWidth: 250, fontFamily: F.sans }}
+              style={{ background: C.sup, color: C.text, borderRadius: 8, border: "1px solid " + C.line, maxWidth: 250, fontFamily: F.sans, minHeight: 40 }}
               className="px-2 py-1.5 text-sm font-semibold outline-none">
               {Object.keys(empresas).sort().map((eid) => (
                 <optgroup key={eid} label={"Empresa: " + nombreEmpresa(eid)}>
@@ -1750,9 +1854,23 @@ export default function App({ onSalir }) {
               )}
               <TabBtn active={vista === "negocios"} onClick={() => setVista("negocios")} icon={<Store size={15} />} label="Negocios" />
             </nav>
+            {/* MODO DE USO. En bodega mal iluminada el blanco total deslumbra.
+                Es una condición de trabajo, no un gusto: por eso vive en la
+                barra, siempre a mano, y se recuerda entre sesiones. */}
+            <button onClick={() => setTema((t) => (t === "bodega" ? "mostrador" : "bodega"))}
+              title={tema === "bodega" ? "Cambiar a modo mostrador (claro)" : "Cambiar a modo bodega (oscuro)"}
+              aria-label={tema === "bodega" ? "Cambiar a modo mostrador" : "Cambiar a modo bodega"}
+              style={{ background: "rgba(255,255,255,0.10)", color: C.sobreMarca, border: "1px solid rgba(255,255,255,0.30)", borderRadius: 999, cursor: "pointer", fontFamily: F.sans, minHeight: 40, minWidth: 44 }}
+              className="px-3 py-1 text-sm font-semibold flex items-center gap-1.5 ml-1 in-hover">
+              {tema === "bodega" ? <Sun size={15} /> : <Moon size={15} />}
+              <span className="hidden sm:inline">{tema === "bodega" ? "Mostrador" : "Bodega"}</span>
+            </button>
+            {/* `C.sobreMarca` (blanco constante), NO `C.white`: este botón vive
+                sobre la barra negra en los dos modos. Con el token de superficie
+                el texto se volvería casi invisible en bodega. */}
             <button onClick={cerrarSesion} title="Cerrar sesión"
-              style={{ background: "rgba(255,255,255,0.08)", color: C.white, border: "1px solid rgba(255,255,255,0.25)", borderRadius: 999, cursor: "pointer", fontFamily: F.sans }}
-              className="px-3 py-1 text-sm font-semibold flex items-center gap-1 ml-1 in-hover"><LogOut size={15} />Salir</button>
+              style={{ background: "rgba(255,255,255,0.10)", color: C.sobreMarca, border: "1px solid rgba(255,255,255,0.30)", borderRadius: 999, cursor: "pointer", fontFamily: F.sans, minHeight: 40 }}
+              className="px-3 py-1 text-sm font-semibold flex items-center gap-1 ml-1 in-hover"><LogOut size={15} /><span className="hidden sm:inline">Salir</span></button>
           </div>
         </div>
         <div className="text-xs mt-2 flex items-center gap-4 flex-wrap" style={{ color: "rgba(255,255,255,0.75)" }}>
@@ -1763,10 +1881,26 @@ export default function App({ onSalir }) {
         </div>
       </header>
 
+      {/* AVISO — lenguaje de estados: verde = confirmado, rojo = bloqueo,
+          ámbar = revisar. Siempre lo mismo en toda la app. Si la acción es
+          reversible, el aviso trae el DESHACER al lado (no en otra pantalla). */}
       {aviso && (
-        <div style={{ background: aviso.tipo === "ok" ? C.greenbg : C.redbg, color: aviso.tipo === "ok" ? C.green : C.red }}
-          className="px-5 py-2 text-sm font-medium flex items-center gap-2 in-fade">
-          {aviso.tipo === "ok" ? <Check size={15} /> : <AlertTriangle size={15} />}{aviso.texto}
+        <div role="status" aria-live="polite"
+          style={{ background: aviso.tipo === "ok" ? C.greenbg : aviso.tipo === "avisar" ? C.amberbg : C.redbg,
+            color: aviso.tipo === "ok" ? C.green : aviso.tipo === "avisar" ? C.amber : C.red }}
+          className="px-5 py-2 text-sm font-medium flex items-center gap-2 in-fade flex-wrap">
+          {aviso.tipo === "ok" ? <Check size={15} /> : <AlertTriangle size={15} />}
+          <span className="min-w-0">{aviso.texto}</span>
+          {aviso.deshacer && (
+            <button onClick={() => { const ids = aviso.deshacer.ids; setAviso(null); restaurarProductos(ids); }}
+              style={{ background: "transparent", border: "1px solid currentColor", borderRadius: 8, color: "inherit", cursor: "pointer", fontFamily: F.sans, minHeight: 36 }}
+              className="px-3 py-1 text-xs font-semibold flex items-center gap-1 in-hover ml-auto">
+              <Undo2 size={13} />{aviso.deshacer.etiqueta}
+            </button>
+          )}
+          <button onClick={() => setAviso(null)} aria-label="Cerrar aviso"
+            style={{ background: "none", border: "none", color: "inherit", cursor: "pointer", opacity: 0.7, minHeight: 32, minWidth: 32 }}
+            className={aviso.deshacer ? "" : "ml-auto"}><X size={14} /></button>
         </div>
       )}
 
@@ -1776,8 +1910,8 @@ export default function App({ onSalir }) {
         <div style={{ background: C.cyanbg, color: C.cyanD, borderBottom: "1px solid " + C.cyan }} className="px-5 py-2 text-sm in-fade flex items-center justify-between flex-wrap gap-2">
           <span className="flex items-center gap-2"><Hash size={15} />¿Calculamos el precio de <b>{ofrecerPrecio.nombre}</b>?</span>
           <span className="flex gap-2">
-            <button onClick={() => calcularPrecioDe(ofrecerPrecio)} style={btn(C.cyanD, C.white)} className="px-3 py-1 text-xs font-semibold in-hover">Calcular su precio</button>
-            <button onClick={() => setOfrecerPrecio(null)} style={btn(C.white, C.muted)} className="px-3 py-1 text-xs in-hover">Ahora no</button>
+            <button onClick={() => calcularPrecioDe(ofrecerPrecio)} style={btn(C.cyanD, C.sobreSenal)} className="px-3 py-1 text-xs font-semibold in-hover">Calcular su precio</button>
+            <button onClick={() => setOfrecerPrecio(null)} style={btn(C.sup, C.muted)} className="px-3 py-1 text-xs in-hover">Ahora no</button>
           </span>
         </div>
       )}
@@ -1790,10 +1924,10 @@ export default function App({ onSalir }) {
           <span className="flex gap-2 items-center">
             <input type="number" min="0" placeholder="0" autoFocus
               onKeyDown={(e) => { if (e.key === "Enter") responderOfrecerCantidad(e.target.value); }}
-              id="inp-ofrecer-cantidad"
+              id="inp-ofrecer-cantidad" inputMode="numeric"
               style={{ border: "1px solid " + C.cyan, borderRadius: 6, width: 90 }} className="px-2 py-1 text-sm outline-none" />
-            <button onClick={() => responderOfrecerCantidad(document.getElementById("inp-ofrecer-cantidad").value)} style={btn(C.cyanD, C.white)} className="px-3 py-1 text-xs font-semibold in-hover">Guardar conteo</button>
-            <button onClick={() => setOfrecerCantidad(null)} style={btn(C.white, C.muted)} className="px-3 py-1 text-xs in-hover">Ahora no</button>
+            <button onClick={() => responderOfrecerCantidad(document.getElementById("inp-ofrecer-cantidad").value)} style={btn(C.cyanD, C.sobreSenal)} className="px-3 py-1 text-xs font-semibold in-hover">Guardar conteo</button>
+            <button onClick={() => setOfrecerCantidad(null)} style={btn(C.sup, C.muted)} className="px-3 py-1 text-xs in-hover">Ahora no</button>
           </span>
         </div>
       )}
@@ -1812,15 +1946,15 @@ export default function App({ onSalir }) {
             {retomar.resumen.errores > 0 && " Hay " + retomar.resumen.errores + " líneas con error; puedes reintentarlas o dejarlas fuera."}
           </div>
           <div className="flex flex-wrap gap-2 mt-2">
-            <button onClick={() => retomarLote(false)} style={btn(C.amber, C.white)} className="px-3 py-1 text-xs font-semibold in-hover">
+            <button onClick={() => retomarLote(false)} style={btn(C.amber, C.sobreSenal)} className="px-3 py-1 text-xs font-semibold in-hover">
               Retomar las {retomar.resumen.faltan} que faltan
             </button>
             {retomar.resumen.errores > 0 && (
-              <button onClick={() => retomarLote(true)} style={btn(C.white, C.amber)} className="px-3 py-1 text-xs font-semibold in-hover">
+              <button onClick={() => retomarLote(true)} style={btn(C.sup, C.amber)} className="px-3 py-1 text-xs font-semibold in-hover">
                 Retomar y reintentar los {retomar.resumen.errores} errores
               </button>
             )}
-            <button onClick={descartarLoteGuardado} style={btn(C.white, C.muted)} className="px-3 py-1 text-xs in-hover">
+            <button onClick={descartarLoteGuardado} style={btn(C.sup, C.muted)} className="px-3 py-1 text-xs in-hover">
               Descartar el progreso
             </button>
           </div>
@@ -1831,7 +1965,7 @@ export default function App({ onSalir }) {
       {vista === "crear" && (
         <div className="p-4 grid gap-4" style={{ gridTemplateColumns: narrow ? "1fr" : "minmax(0,1fr) minmax(0,1fr)" }}>
           {/* CHAT */}
-          <section style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 14, boxShadow: "0 1px 5px rgba(27,42,74,0.07)" }} className="flex flex-col overflow-hidden">
+          <section style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 14, boxShadow: "0 1px 5px rgba(0,0,0,0.10)" }} className="flex flex-col overflow-hidden">
             <div style={{ borderBottom: "1px solid " + C.line, color: C.navy }} className="px-4 py-2 font-semibold text-sm flex items-center justify-between">
               <span className="flex items-center gap-2"><MessageSquare size={15} style={{ color: C.cyanD }} />Conversación</span>
               <div className="flex items-center gap-2">
@@ -1862,7 +1996,7 @@ export default function App({ onSalir }) {
                   <ToolBtn onClick={descargarPlantillaIA} icon={<Download size={13} />} label="Plantilla lista IA" />
                   <ToolBtn onClick={ejecutarPrevuelo} icon={<ShieldCheck size={13} />} label="Revisar antes de procesar" />
                   <button onClick={procesarLote} disabled={lote.procesando || !filasDelLote().length}
-                    style={btn(C.navy, C.white)} className="px-3 py-1.5 text-xs font-semibold flex items-center gap-1 disabled:opacity-50 in-hover">
+                    style={btn(C.cyan, C.sobreCian)} className="px-3 py-1.5 text-xs font-semibold flex items-center gap-1 disabled:opacity-50 in-hover">
                     <PlayCircle size={14} />{lote.procesando ? "Procesando… " + lote.progreso.done + "/" + lote.progreso.total : "Procesar con la IA"}
                   </button>
                   <span style={{ color: C.muted }} className="text-xs">
@@ -1929,7 +2063,7 @@ export default function App({ onSalir }) {
                       return <div style={{ color: C.green }} className="font-medium">✓ {lote.resultados.ok.length} guardados{conAv ? " · " + conAv + " con avisos de formato" : ""}{conNueva ? " · " + conNueva + " propusieron clasificación nueva (revísalos en el reporte)" : ""}</div>; })()}
 
                     {!lote.procesando && (
-                      <button onClick={descargarReporteLote} style={btn(C.white, C.navy)} className="px-2 py-1 text-xs font-medium flex items-center gap-1 in-hover">
+                      <button onClick={descargarReporteLote} style={btn(C.sup, C.navy)} className="px-2 py-1 text-xs font-medium flex items-center gap-1 in-hover">
                         <Download size={12} />Descargar reporte del lote
                       </button>
                     )}
@@ -1959,7 +2093,7 @@ export default function App({ onSalir }) {
                     {lote.resultados.pendientes.map((p, i) => (
                       <div key={i} style={{ background: C.amberbg, color: C.amber, border: "1px solid " + C.amber, borderRadius: 6 }} className="px-2 py-1 flex items-center justify-between gap-2">
                         <span className="truncate">“{p.linea}” — {p.pregunta}</span>
-                        <button onClick={() => resolverPendiente(p)} style={btn(C.amber, C.white)} className="px-2 py-0.5 text-xs shrink-0 in-hover">Resolver en el chat</button>
+                        <button onClick={() => resolverPendiente(p)} style={btn(C.amber, C.sobreSenal)} className="px-2 py-0.5 text-xs shrink-0 in-hover">Resolver en el chat</button>
                       </div>
                     ))}
                     {lote.resultados.errores.map((e, i) => (
@@ -2008,18 +2142,29 @@ export default function App({ onSalir }) {
                 style={{ background: C.zebra, color: C.navy, border: "1px solid " + C.line, borderRadius: 999, cursor: "pointer" }}
                 className="text-xs px-2 py-1 in-hover disabled:opacity-50">{ej}</button>)}
             </div>
-            <div style={{ borderTop: "1px solid " + C.line }} className="p-3 flex gap-2">
-              <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKey} rows={1}
-                placeholder="Describe el producto…"
-                style={{ border: "1px solid " + C.line, borderRadius: 8, resize: "none", fontFamily: F.sans }}
-                className="flex-1 px-3 py-2 text-sm outline-none" />
-              <button onClick={() => enviar()} disabled={loading || !input.trim()} style={btn(C.navy, C.white)}
-                className="px-4 py-2 text-sm font-semibold disabled:opacity-50 flex items-center gap-1 in-hover"><Send size={15} />Enviar</button>
+            <div style={{ borderTop: "1px solid " + C.line }} className="p-3">
+              <div className="flex gap-2">
+                <textarea value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKey} rows={1}
+                  placeholder="Describe el producto…"
+                  style={{ border: "1px solid " + C.line, borderRadius: 8, resize: "none", fontFamily: F.sans, background: C.sup, color: C.text }}
+                  className="flex-1 px-3 py-2 text-sm outline-none" />
+                <button onClick={() => enviar()} disabled={loading || !input.trim()} style={btn(C.cyan, C.sobreCian)}
+                  className="px-4 text-sm font-semibold disabled:opacity-50 flex items-center gap-1 in-hover" >
+                  <Send size={15} /><span className={narrow ? "hidden" : ""}>Enviar</span></button>
+              </div>
+              {/* CONTADOR DE CARACTERES — pista, no bloqueo: el pre-vuelo ya avisa
+                  de las descripciones largas. Aparece cuando de verdad importa
+                  (cerca del límite), no ocupando sitio desde el carácter 1. */}
+              {input.length > MAX_DESC * 0.6 && (
+                <div className="text-[11px] mt-1 text-right" style={{ fontFamily: F.mono, color: input.length > MAX_DESC ? C.amber : C.muted }}>
+                  {input.length}/{MAX_DESC}{input.length > MAX_DESC ? " · más largo se procesa peor y cuesta más" : ""}
+                </div>
+              )}
             </div>
           </section>
 
           {/* FICHA EN VIVO */}
-          <section style={{ background: C.white, border: "1px solid " + C.line, borderTop: "3px solid " + C.cyan, borderRadius: 14, boxShadow: "0 1px 5px rgba(27,42,74,0.07)" }} className="flex flex-col overflow-hidden">
+          <section style={{ background: C.white, border: "1px solid " + C.line, borderTop: "3px solid " + C.cyan, borderRadius: 14, boxShadow: "0 1px 5px rgba(0,0,0,0.10)" }} className="flex flex-col overflow-hidden">
             <div style={{ borderBottom: "1px solid " + C.line, color: C.navy }} className="px-4 py-2 font-semibold text-sm flex items-center justify-between">
               <span className="flex items-center gap-2"><ClipboardList size={15} style={{ color: C.cyanD }} />Ficha en vivo</span>
               {producto && <button onClick={descartar} style={{ color: C.muted, background: "none", border: "none", cursor: "pointer" }} className="text-xs underline">descartar</button>}
@@ -2097,9 +2242,18 @@ export default function App({ onSalir }) {
                       {producto.categoriaNueva && (
                         <div className="mb-2">
                           <div>«<b>{producto.categoria}</b>» no existe aún en {ws.submarca}. ¿La creamos o encaja en una existente?</div>
+                          {/* Ayuda EN EL MOMENTO DE DECIDIR: por qué conviene
+                              reutilizar en vez de crear. Se descarta y no vuelve. */}
+                          <div className="mt-1.5">
+                            <Consejo id="reutilizar-categoria">
+                              Reutilizar una categoría que ya existe mantiene el catálogo buscable: si la misma brocha
+                              queda en dos categorías parecidas, después no aparece donde la buscas. Crea una nueva solo
+                              cuando de verdad agrupe productos distintos.
+                            </Consejo>
+                          </div>
                           <div className="flex flex-wrap gap-1 mt-1">
-                            {simCat.map((c) => <button key={c} onClick={() => reclasificar({ categoria: c, categoriaNueva: false })} style={btn(C.white, C.navy)} className="px-2 py-0.5 in-hover">{c}</button>)}
-                            <button onClick={() => reclasificar({ categoriaNueva: false })} style={btn(C.amber, C.white)} className="px-2 py-0.5 font-semibold in-hover">Crear «{producto.categoria}» nueva</button>
+                            {simCat.map((c) => <button key={c} onClick={() => reclasificar({ categoria: c, categoriaNueva: false })} style={btn(C.sup, C.navy)} className="px-2 py-0.5 in-hover">{c}</button>)}
+                            <button onClick={() => reclasificar({ categoriaNueva: false })} style={btn(C.amber, C.sobreSenal)} className="px-2 py-0.5 font-semibold in-hover">Crear «{producto.categoria}» nueva</button>
                           </div>
                         </div>
                       )}
@@ -2107,8 +2261,8 @@ export default function App({ onSalir }) {
                         <div>
                           <div>La familia «<b>{producto.familia}</b>» no existe aún en {ws.submarca}. ¿La creamos o encaja en una existente?</div>
                           <div className="flex flex-wrap gap-1 mt-1">
-                            {simFam.map((f) => <button key={f} onClick={() => reclasificar({ familia: f, familiaNueva: false })} style={btn(C.white, C.navy)} className="px-2 py-0.5 in-hover">{f}</button>)}
-                            <button onClick={() => reclasificar({ familiaNueva: false })} style={btn(C.amber, C.white)} className="px-2 py-0.5 font-semibold in-hover">Crear «{producto.familia}» nueva</button>
+                            {simFam.map((f) => <button key={f} onClick={() => reclasificar({ familia: f, familiaNueva: false })} style={btn(C.sup, C.navy)} className="px-2 py-0.5 in-hover">{f}</button>)}
+                            <button onClick={() => reclasificar({ familiaNueva: false })} style={btn(C.amber, C.sobreSenal)} className="px-2 py-0.5 font-semibold in-hover">Crear «{producto.familia}» nueva</button>
                           </div>
                         </div>
                       )}
@@ -2150,7 +2304,7 @@ export default function App({ onSalir }) {
                 {familias.map((f) => <option key={f} value={f}>{f}</option>)}
               </select>
               <button onClick={ejecutarAuditoria}
-                style={{ background: C.navy, color: C.white, border: "none", borderRadius: 8, cursor: "pointer", fontFamily: F.sans }}
+                style={{ background: C.marca, color: C.sobreMarca, border: "none", borderRadius: 8, cursor: "pointer", fontFamily: F.sans }}
                 className="text-xs px-3 py-1.5 font-semibold flex items-center gap-1 in-hover"><ShieldCheck size={14} style={{ color: C.cyan }} />Auditar catálogo</button>
               {/* "Vaciar" se fue: mandar todo a la papelera es "seleccionar
                   todo -> Enviar a la papelera". Su confirmación fuerte se mudó a
@@ -2262,8 +2416,8 @@ export default function App({ onSalir }) {
                     {selPap.size > 0 && (
                       <div style={{ background: C.cyanbg, borderRadius: 8 }} className="flex items-center gap-2 flex-wrap px-3 py-1.5 mb-2 text-xs">
                         <span style={{ color: C.navy }} className="font-medium">{selPap.size} seleccionado(s)</span>
-                        <button onClick={() => restaurarProductos([...selPap])} style={btn(C.green, C.white)} className="px-2 py-1 font-semibold in-hover flex items-center gap-1"><RotateCcw size={12} />Restaurar {selPap.size}</button>
-                        <button onClick={() => setConfBloque({ accion: "eliminar", ids: [...selPap] })} style={btn(C.red, C.white)} className="px-2 py-1 font-semibold in-hover flex items-center gap-1"><Trash2 size={12} />Eliminar {selPap.size} definitivamente</button>
+                        <button onClick={() => restaurarProductos([...selPap])} style={btn(C.green, C.sobreSenal)} className="px-2 py-1 font-semibold in-hover flex items-center gap-1"><RotateCcw size={12} />Restaurar {selPap.size}</button>
+                        <button onClick={() => setConfBloque({ accion: "eliminar", ids: [...selPap] })} style={btn(C.red, C.sobreSenal)} className="px-2 py-1 font-semibold in-hover flex items-center gap-1"><Trash2 size={12} />Eliminar {selPap.size} definitivamente</button>
                         <button onClick={() => setSelPap(new Set())} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }} className="underline">quitar selección</button>
                       </div>
                     )}
@@ -2280,7 +2434,7 @@ export default function App({ onSalir }) {
                             {nombres.length > 10 && <div style={{ color: C.muted }}>… y {nombres.length - 10} más</div>}
                           </div>
                           <div className="flex gap-2">
-                            <button onClick={() => borrarDefinitivo(confBloque.ids)} style={btn(C.red, C.white)} className="px-3 py-1 font-semibold in-hover">Sí, eliminar {confBloque.ids.length}</button>
+                            <button onClick={() => borrarDefinitivo(confBloque.ids)} style={btn(C.red, C.sobreSenal)} className="px-3 py-1 font-semibold in-hover">Sí, eliminar {confBloque.ids.length}</button>
                             <button onClick={() => setConfBloque(null)} style={{ background: "none", border: "1px solid " + C.line, borderRadius: 8, color: C.muted, cursor: "pointer" }} className="px-3 py-1">Cancelar</button>
                           </div>
                         </div>
@@ -2322,7 +2476,7 @@ export default function App({ onSalir }) {
                               {delId === "pap:" + p.id ? (
                                 <>
                                   <span style={{ color: C.red }}>¿Para siempre?</span>
-                                  <button onClick={() => { borrarDefinitivo([p.id]); setDelId(null); }} style={btn(C.red, C.white)} className="px-2 py-0.5 in-hover">Sí</button>
+                                  <button onClick={() => { borrarDefinitivo([p.id]); setDelId(null); }} style={btn(C.red, C.sobreSenal)} className="px-2 py-0.5 in-hover">Sí</button>
                                   <button onClick={() => setDelId(null)} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }} className="px-1">No</button>
                                 </>
                               ) : (
@@ -2339,13 +2493,24 @@ export default function App({ onSalir }) {
             );
           })()}
 
+          {/* VACÍOS QUE INVITAN A ACTUAR, no que informan de la nada: cada uno
+              lleva la acción que lo resuelve, a un clic. */}
           {catalogo.length === 0 ? (
             <div className="py-12 text-center flex flex-col items-center gap-3" style={{ color: C.muted }}>
               <div style={{ background: C.cyanSoft, color: C.cyanD, borderRadius: 14, width: 52, height: 52 }} className="flex items-center justify-center"><Package size={26} /></div>
-              <p className="text-sm max-w-sm">Aún no hay productos en {ws.submarca}. Créalos en “Crear”, procesa una lista con la IA, o importa la plantilla estructurada.</p>
+              <p style={{ color: C.text }} className="text-sm max-w-sm font-medium">Empieza el catálogo de {ws.submarca}</p>
+              <p className="text-sm max-w-sm">Describe un producto y el asistente le arma el nombre y la referencia. También puedes subir una lista entera.</p>
+              <div className="flex gap-2 flex-wrap justify-center">
+                <button onClick={() => setVista("crear")} style={btn(C.cyan, C.sobreCian)} className="px-3 py-2 text-xs font-semibold flex items-center gap-1 in-hover"><MessageSquare size={14} />Crear el primero</button>
+                <button onClick={() => { setVista("crear"); setLote((p) => ({ ...p, abierto: true })); }} style={btn(C.sup, C.text)} className="px-3 py-2 text-xs font-semibold flex items-center gap-1 in-hover" ><ListPlus size={14} />Subir una lista</button>
+              </div>
             </div>
           ) : catFiltrado.length === 0 ? (
-            <div style={{ color: C.muted }} className="text-sm py-10 text-center">Ningún producto coincide con “{busqueda}”.</div>
+            <div className="py-10 text-center flex flex-col items-center gap-2" style={{ color: C.muted }}>
+              <p style={{ color: C.text }} className="text-sm font-medium">Ningún producto coincide con “{busqueda}”</p>
+              <p className="text-sm">Prueba con menos palabras, o busca por referencia o código de barras.</p>
+              <button onClick={() => setBusqueda("")} style={btn(C.sup, C.text)} className="px-3 py-1.5 text-xs font-semibold in-hover mt-1">Ver todo el catálogo</button>
+            </div>
           ) : (
             <div className="space-y-3">
               {/* Selección múltiple: seleccionar todo respeta el filtro; enviar
@@ -2362,7 +2527,7 @@ export default function App({ onSalir }) {
                     {selCat.size > 0 && (
                       <>
                         <span style={{ color: C.navy }} className="font-medium">{selCat.size} seleccionado(s)</span>
-                        <button onClick={() => enviarAPapelera([...selCat])} style={btn(C.red, C.white)} className="px-2 py-1 font-semibold in-hover flex items-center gap-1"><Trash2 size={12} />Enviar {selCat.size} a la papelera</button>
+                        <button onClick={() => enviarAPapelera([...selCat])} style={btn(C.red, C.sobreSenal)} className="px-2 py-1 font-semibold in-hover flex items-center gap-1"><Trash2 size={12} />Enviar {selCat.size} a la papelera</button>
                         <button onClick={() => setSelCat(new Set())} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }} className="underline">quitar selección</button>
                       </>
                     )}
@@ -2374,7 +2539,7 @@ export default function App({ onSalir }) {
                 return (
                   <div key={g.familia} style={{ border: "1px solid " + C.line, borderRadius: 12, overflow: "hidden", background: C.white }}>
                     <button onClick={() => setColapsadas((s) => ({ ...s, [fk]: !s[fk] }))}
-                      style={{ background: C.navy, color: C.white, border: "none", cursor: "pointer", width: "100%" }}
+                      style={{ background: C.marca, color: C.sobreMarca, border: "none", cursor: "pointer", width: "100%" }}
                       className="px-4 py-2 flex items-center gap-2 font-bold text-sm in-hover">
                       {fCol ? <ChevronRight size={16} style={{ color: C.cyan }} /> : <ChevronDown size={16} style={{ color: C.cyan }} />}{g.familia}
                       <span className="opacity-70 font-normal ml-1" style={{ fontFamily: F.mono }}>({g.categorias.reduce((a, c) => a + c.productos.length, 0)})</span>
@@ -2414,19 +2579,27 @@ export default function App({ onSalir }) {
                                       {av.slice(0, 3).map((a, i) => <div key={i}>· {a}</div>)}
                                     </div>) : null; })()}
                                   <div className="flex gap-2">
-                                    <button onClick={guardarEdicion} style={btn(C.green, C.white)} className="px-3 py-1.5 text-xs font-semibold flex items-center gap-1 in-hover"><Check size={14} />Guardar</button>
+                                    <button onClick={guardarEdicion} style={btn(C.green, C.sobreSenal)} className="px-3 py-1.5 text-xs font-semibold flex items-center gap-1 in-hover"><Check size={14} />Guardar</button>
                                     <button onClick={() => { setEditId(null); setEditData(null); }} style={{ background: "none", border: "1px solid " + C.line, borderRadius: 8, color: C.muted, cursor: "pointer" }} className="px-3 py-1.5 text-xs">Cancelar</button>
                                   </div>
                                 </div>
                               ) : (
-                                <div className="flex items-center justify-between gap-3">
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <input type="checkbox" checked={selCat.has(p.id)} className="shrink-0"
+                                /* MÓVIL = MODO DE USO, no ancho reducido: en angosto
+                                   la fila se apila como TARJETA (nunca scroll
+                                   horizontal) y las acciones quedan abajo, al
+                                   alcance del pulgar. En ancho sigue siendo fila. */
+                                <div className={narrow ? "flex flex-col gap-2" : "flex items-center justify-between gap-3"}>
+                                  <div className="flex items-start gap-2 min-w-0">
+                                    <input type="checkbox" checked={selCat.has(p.id)} className="shrink-0 mt-1"
+                                      style={{ width: 18, height: 18 }}
                                       onChange={() => setSelCat((prev) => { const n = new Set(prev); n.has(p.id) ? n.delete(p.id) : n.add(p.id); return n; })} />
                                   <div className="min-w-0">
-                                    <div style={{ color: C.navy }} className="text-sm font-medium truncate">{p.nombre}</div>
-                                    <div className="text-xs flex flex-wrap gap-x-3 gap-y-0.5" style={{ color: C.muted }}>
-                                      <span style={{ fontFamily: F.mono, color: C.cyanD }}>{p.referencia}</span>
+                                    <div style={{ color: C.text }} className={"text-sm font-medium " + (narrow ? "" : "truncate")}>{p.nombre}</div>
+                                    {/* LA REFERENCIA — elemento firma, no texto gris:
+                                        segmentada, con la medida destacada y copiable
+                                        de un toque (se pega en el ERP y en WhatsApp). */}
+                                    <div className="mt-0.5"><Referencia referencia={p.referencia} tam="sm" /></div>
+                                    <div className="text-xs flex flex-wrap gap-x-3 gap-y-0.5 mt-0.5" style={{ color: C.muted }}>
                                       {p.marca && <span>{p.marca}</span>}{p.modelo && <span>mod. {p.modelo}</span>}
                                       <span>{NIVEL_TXT[p.nivel]}</span>
                                       {/* Un precio guardado que nadie vuelve a ver no sirve
@@ -2455,12 +2628,19 @@ export default function App({ onSalir }) {
                                       <span className="flex items-center gap-0.5 mr-1" style={{ borderRight: "1px solid " + C.line, paddingRight: 6 }}>
                                         {Inventario.tieneDato(p.cantidad) ? (
                                           <>
-                                            <button onClick={() => ajustarStock(p.id, -1)} title="Vender una (−1)" style={{ background: C.paper, border: "1px solid " + C.line, borderRadius: 6, color: C.navy, cursor: "pointer", width: 22, height: 22 }} className="in-hover">−</button>
-                                            <button onClick={() => ajustarStock(p.id, +1)} title="Reponer una (+1)" style={{ background: C.paper, border: "1px solid " + C.line, borderRadius: 6, color: C.navy, cursor: "pointer", width: 22, height: 22 }} className="in-hover">+</button>
-                                            <button onClick={() => setConfFijar({ id: p.id, nombre: p.nombre, actual: Number(p.cantidad), valor: String(p.cantidad) })} title="Fijar cantidad exacta" style={{ background: C.paper, border: "1px solid " + C.line, borderRadius: 6, color: C.muted, cursor: "pointer" }} className="px-1 in-hover text-xs">fijar</button>
+                                            {/* En bodega esto se usa con UNA mano y el
+                                                producto en la otra: en angosto los +/-
+                                                son objetivos de 44px, no de 22. */}
+                                            <button onClick={() => ajustarStock(p.id, -1)} title="Vender una (−1)" aria-label={"Vender una unidad de " + p.nombre}
+                                              style={{ background: C.paper, border: "1px solid " + C.line, borderRadius: 8, color: C.text, cursor: "pointer", width: narrow ? 44 : 24, height: narrow ? 44 : 24, fontSize: narrow ? 20 : 14, lineHeight: 1 }} className="in-hover">−</button>
+                                            <span style={{ fontFamily: F.mono, color: C.text, minWidth: narrow ? 34 : 0 }} className={narrow ? "text-center font-bold text-base" : "hidden"}>{p.cantidad}</span>
+                                            <button onClick={() => ajustarStock(p.id, +1)} title="Reponer una (+1)" aria-label={"Reponer una unidad de " + p.nombre}
+                                              style={{ background: C.paper, border: "1px solid " + C.line, borderRadius: 8, color: C.text, cursor: "pointer", width: narrow ? 44 : 24, height: narrow ? 44 : 24, fontSize: narrow ? 20 : 14, lineHeight: 1 }} className="in-hover">+</button>
+                                            <button onClick={() => setConfFijar({ id: p.id, nombre: p.nombre, actual: Number(p.cantidad), valor: String(p.cantidad) })} title="Fijar cantidad exacta"
+                                              style={{ background: C.paper, border: "1px solid " + C.line, borderRadius: 8, color: C.muted, cursor: "pointer", minHeight: narrow ? 44 : 24 }} className="px-2 in-hover text-xs">fijar</button>
                                           </>
                                         ) : (
-                                          <button onClick={() => setConfFijar({ id: p.id, nombre: p.nombre, actual: null, valor: "" })} title="Registrar el inventario de este producto" style={{ background: C.cyanbg, border: "1px solid " + C.cyan, borderRadius: 6, color: C.cyanD, cursor: "pointer" }} className="px-1.5 py-0.5 in-hover text-xs">contar</button>
+                                          <button onClick={() => setConfFijar({ id: p.id, nombre: p.nombre, actual: null, valor: "" })} title="Registrar el inventario de este producto" style={{ background: C.cyanbg, border: "1px solid " + C.cyan, borderRadius: 6, color: C.cyanD, cursor: "pointer" }} className="px-2 py-1 in-hover text-xs">contar</button>
                                         )}
                                       </span>
                                     )}
@@ -2471,7 +2651,7 @@ export default function App({ onSalir }) {
                                     {delId === p.id ? (
                                       <>
                                         <span style={{ color: C.red }} className="text-xs">¿A la papelera?</span>
-                                        <button onClick={() => enviarAPapelera([p.id])} style={btn(C.red, C.white)} className="px-2 py-1 text-xs in-hover">Sí</button>
+                                        <button onClick={() => enviarAPapelera([p.id])} style={btn(C.red, C.sobreSenal)} className="px-2 py-1 text-xs in-hover">Sí</button>
                                         <button onClick={() => setDelId(null)} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }} className="text-xs px-1">No</button>
                                       </>
                                     ) : (
@@ -2543,12 +2723,12 @@ export default function App({ onSalir }) {
                 </Campo>
               </div>
               <div className="flex flex-wrap gap-2 mt-1">
-                <button onClick={calcular} style={btn(C.navy, C.white)} className="px-4 py-2 text-sm font-semibold flex items-center gap-1 in-hover"><Hash size={14} />Calcular</button>
+                <button onClick={calcular} style={btn(C.cyan, C.sobreCian)} className="px-4 py-2 text-sm font-semibold flex items-center gap-1 in-hover"><Hash size={14} />Calcular</button>
                 <ToolBtn onClick={() => setCfgAbierta(!cfgAbierta)} icon={<GraduationCap size={13} />} label="Parámetros del negocio" />
                 {/* Guardar el precio solo tiene sentido si venimos de un producto
                     concreto Y ya hay una ficha calculada. */}
                 {ofrecerPrecio && calc.resultado && (
-                  <button onClick={guardarPrecioDesdeCalculadora} style={btn(C.green, C.white)} className="px-4 py-2 text-sm font-semibold flex items-center gap-1 in-hover">
+                  <button onClick={guardarPrecioDesdeCalculadora} style={btn(C.green, C.sobreSenal)} className="px-4 py-2 text-sm font-semibold flex items-center gap-1 in-hover">
                     <Check size={14} />Guardar precio de {ofrecerPrecio.nombre.slice(0, 24)}
                   </button>
                 )}
@@ -2716,7 +2896,7 @@ export default function App({ onSalir }) {
         <div className="p-4">
           <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
             <h2 style={{ color: C.navy }} className="font-bold flex items-center gap-2"><Store size={18} />Negocios del ecosistema</h2>
-            <button onClick={() => setShowAdd((s) => !s)} style={btn(C.navy, C.white)} className="px-3 py-1.5 text-sm font-semibold flex items-center gap-1 in-hover"><Plus size={15} />Agregar negocio</button>
+            <button onClick={() => setShowAdd((s) => !s)} style={btn(C.cyan, C.sobreCian)} className="px-3 py-1.5 text-sm font-semibold flex items-center gap-1 in-hover"><Plus size={15} />Agregar negocio</button>
           </div>
           <p style={{ color: C.muted }} className="text-xs mb-3">Cada empresa agrupa sus submarcas o puntos de venta. Cada negocio tiene su propia base de datos y su propio aprendizaje: el asistente aprende de forma independiente en cada uno.</p>
 
@@ -2734,7 +2914,7 @@ export default function App({ onSalir }) {
                 <select value={newTipo} onChange={(e) => setNewTipo(e.target.value)} style={{ border: "1px solid " + C.line, borderRadius: 6, fontFamily: F.sans }} className="px-2 py-1 text-sm outline-none">
                   <option>Submarca</option><option>Punto de venta</option>
                 </select></div>
-              <button onClick={agregarNegocio} disabled={!newSub.trim()} style={btn(C.cyan, C.navy)} className="px-3 py-1.5 text-sm font-semibold disabled:opacity-50 in-hover">Agregar</button>
+              <button onClick={agregarNegocio} disabled={!newSub.trim()} style={btn(C.cyan, C.sobreCian)} className="px-3 py-1.5 text-sm font-semibold disabled:opacity-50 in-hover">Agregar</button>
               <button onClick={() => setShowAdd(false)} style={{ color: C.muted, background: "none", border: "none", cursor: "pointer" }} className="px-2 py-1.5 text-sm">Cancelar</button>
             </div>
           )}
@@ -2744,7 +2924,7 @@ export default function App({ onSalir }) {
               const info = planDe(eid);
               return (
               <div key={eid} style={{ border: "1px solid " + C.line, borderRadius: 12, overflow: "hidden", background: C.white }}>
-                <div style={{ background: C.navy, color: C.white }} className="px-4 py-2 font-bold text-sm flex items-center gap-2 flex-wrap">
+                <div style={{ background: C.marca, color: C.sobreMarca }} className="px-4 py-2 font-bold text-sm flex items-center gap-2 flex-wrap">
                   <Building2 size={15} style={{ color: C.cyan }} />Empresa: {nombreEmpresa(eid)}
                   <span className="opacity-70 font-normal" style={{ fontFamily: F.mono }}>({empresas[eid].length} negocio{empresas[eid].length !== 1 ? "s" : ""})</span>
                   {/* PROVISIONAL — solo para verificar el motor de planes.
@@ -2775,11 +2955,11 @@ export default function App({ onSalir }) {
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      {w.id !== wsId && <button onClick={() => cambiarNegocio(w.id)} style={btn(C.cyan, C.navy)} className="px-2.5 py-1 text-xs font-semibold in-hover">Activar</button>}
+                      {w.id !== wsId && <button onClick={() => cambiarNegocio(w.id)} style={btn(C.cyan, C.sobreCian)} className="px-2.5 py-1 text-xs font-semibold in-hover">Activar</button>}
                       {delId === "ws:" + w.id ? (
                         <>
                           <span style={{ color: C.red }} className="text-xs">¿Eliminar negocio?</span>
-                          <button onClick={() => { eliminarNegocio(w.id); setDelId(null); }} style={btn(C.red, C.white)} className="px-2 py-1 text-xs in-hover">Sí</button>
+                          <button onClick={() => { eliminarNegocio(w.id); setDelId(null); }} style={btn(C.red, C.sobreSenal)} className="px-2 py-1 text-xs in-hover">Sí</button>
                           <button onClick={() => setDelId(null)} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }} className="text-xs px-1">No</button>
                         </>
                       ) : (
@@ -2850,12 +3030,12 @@ export default function App({ onSalir }) {
       {/* FIJAR CANTIDAD — confirmación LIGERA (sobrescritura, no ajuste): más
           que el +/-, menos que la fuerte de la papelera. Muestra "de N a M". */}
       {confFijar && (
-        <div onClick={() => setConfFijar(null)} style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.55)", zIndex: 50 }} className="flex items-center justify-center p-4 in-fade">
+        <div onClick={() => setConfFijar(null)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.62)", zIndex: 50 }} className="flex items-center justify-center p-4 in-fade">
           <div onClick={(e) => e.stopPropagation()} style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 14, maxWidth: 420, width: "100%" }} className="p-4">
             <div style={{ color: C.navy }} className="font-semibold text-sm mb-1 flex items-center gap-2"><Package size={15} style={{ color: C.cyanD }} />Fijar inventario · {confFijar.nombre}</div>
             <p style={{ color: C.muted }} className="text-xs mb-2">{confFijar.actual === null ? "Este producto no tiene conteo registrado." : "Sobrescribe el conteo actual (" + confFijar.actual + "), no lo ajusta."}</p>
             <div className="flex items-center gap-2 flex-wrap">
-              <input type="number" min="0" autoFocus value={confFijar.valor}
+              <input type="number" min="0" inputMode="numeric" autoFocus value={confFijar.valor}
                 onChange={(e) => setConfFijar((c) => ({ ...c, valor: e.target.value }))}
                 style={{ border: "1px solid " + C.line, borderRadius: 8, width: 110 }} className="px-3 py-1.5 text-sm outline-none" />
               {(() => {
@@ -2878,7 +3058,7 @@ export default function App({ onSalir }) {
 
       {/* VER FICHA COMPLETA (botón "Ver" de la papelera). Overlay, sin pestaña. */}
       {verProd && (
-        <div onClick={() => setVerProd(null)} style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.55)", zIndex: 50 }} className="flex items-center justify-center p-4 in-fade">
+        <div onClick={() => setVerProd(null)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.62)", zIndex: 50 }} className="flex items-center justify-center p-4 in-fade">
           <div onClick={(e) => e.stopPropagation()} style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 14, maxWidth: 520, width: "100%", maxHeight: "85vh" }} className="overflow-y-auto">
             <div style={{ borderBottom: "1px solid " + C.line }} className="px-4 py-2 flex items-center justify-between">
               <span style={{ color: C.navy }} className="font-semibold text-sm flex items-center gap-2"><Eye size={15} style={{ color: C.cyanD }} />Ficha del producto</span>
@@ -2913,57 +3093,120 @@ export default function App({ onSalir }) {
 function TabBtn({ active, onClick, icon, label }) {
   return (
     <button onClick={onClick}
-      style={{ background: active ? "#07C7E7" : "rgba(255,255,255,0.08)", color: active ? "#1B2A4A" : "#FFFFFF",
-        borderRadius: 999, border: active ? "none" : "1px solid rgba(255,255,255,0.25)", cursor: "pointer", fontFamily: F.sans }}
+      /* Vive SOBRE la barra de marca (negra en los dos modos), así que sus
+         colores son constantes de marca, no tokens de tema: activo = cian con
+         texto negro (10.33:1); inactivo = texto blanco (21:1 sobre negro). */
+      style={{ background: active ? C.cyan : "rgba(255,255,255,0.10)", color: active ? C.sobreCian : C.sobreMarca,
+        borderRadius: 999, border: active ? "none" : "1px solid rgba(255,255,255,0.30)", cursor: "pointer", fontFamily: F.sans }}
       className="px-3 py-1 font-semibold transition-colors flex items-center gap-1 in-hover">{icon}{label}</button>
   );
 }
 function ToolBtn({ onClick, icon, label }) {
   return (
     <button onClick={onClick}
-      style={{ background: "#FFFFFF", color: "#1B2A4A", border: "1px solid #CFDCE4", borderRadius: 8, cursor: "pointer", fontFamily: F.sans }}
+      style={{ background: C.sup, color: C.text, border: "1px solid " + C.line, borderRadius: 8, cursor: "pointer", fontFamily: F.sans }}
       className="px-2.5 py-1.5 text-xs font-medium flex items-center gap-1 in-hover">{icon}{label}</button>
   );
 }
 function Lbl({ children }) {
-  return <div style={{ color: "#5C6B70", fontFamily: F.mono, letterSpacing: "0.08em" }} className="text-[10px] uppercase mb-1">{children}</div>;
+  return <div style={{ color: C.muted, fontFamily: F.mono, letterSpacing: "0.08em" }} className="text-[10px] uppercase mb-1">{children}</div>;
 }
 function Campo({ label, children }) { return <div className="mb-3"><Lbl>{label}</Lbl><div className="text-sm">{children}</div></div>; }
 function EditField({ label, val, onCh, mono }) {
   return (
     <div>
-      <div style={{ color: "#5C6B70" }} className="text-xs mb-1">{label}</div>
+      <div style={{ color: C.muted }} className="text-xs mb-1">{label}</div>
       <input value={val} onChange={(e) => onCh(e.target.value)}
-        style={{ border: "1px solid #CFDCE4", borderRadius: 6, fontFamily: mono ? F.mono : F.sans }}
+        style={{ border: "1px solid " + C.line, borderRadius: 6, fontFamily: mono ? F.mono : F.sans }}
         className="px-2 py-1 text-sm outline-none w-full" />
     </div>
   );
 }
-/* v6 — Firma visual del sistema: la referencia inteligente desglosada en sus
-   segmentos, cada uno como pieza (espejo del nombre, Parte V). */
-function RefChips({ referencia }) {
+/* ============================================================================
+   LA REFERENCIA — el elemento FIRMA del sistema (Fase 7).
+   ----------------------------------------------------------------------------
+   Es lo más propio que tiene INEDIT: TU-PVC-CR-PV-NF-S8-6-4/20. Nadie más la
+   tiene. Por eso NO se trata como texto gris al lado del nombre, sino como un
+   objeto de precisión: monoespaciada, con los segmentos visualmente separables
+   y el ÚLTIMO segmento —la medida, el dato que decide— con peso y color propios.
+
+   Se copia de un toque porque su destino real es pegarse en el ERP y en
+   WhatsApp, decenas de veces al día.
+   ============================================================================ */
+function Referencia({ referencia, tam = "md", copiar = true }) {
+  const [copiada, setCopiada] = React.useState(false);
   const ref = (referencia || "").trim();
-  if (!ref) return <span style={{ color: "#5C6B70" }}>—</span>;
+  if (!ref) return <span style={{ color: C.muted }}>—</span>;
   const segs = ref.split("-");
+  const esc = tam === "lg" ? { t: "text-xl", p: "px-2 py-0.5" }
+    : tam === "sm" ? { t: "text-xs", p: "px-1" }
+    : { t: "text-base", p: "px-1.5 py-0.5" };
+  async function alCopiar(e) {
+    e.stopPropagation();
+    try { await navigator.clipboard.writeText(ref); } catch (er) { /* sin portapapeles disponible */ }
+    setCopiada(true); setTimeout(() => setCopiada(false), 1400);
+  }
   return (
-    <div className="flex flex-wrap items-center gap-y-1.5">
+    <span className="inline-flex flex-wrap items-center gap-y-1" style={{ fontFamily: F.mono }}>
       {segs.map((s, i) => (
         <React.Fragment key={i}>
-          {i > 0 && <span style={{ color: "#07C7E7", fontFamily: F.mono }} className="px-0.5 text-lg font-bold select-none">-</span>}
-          <span style={{ background: "#E6F8FC", border: "1px solid #07C7E7", color: "#1B2A4A", fontFamily: F.mono, borderRadius: 6 }}
-            className="px-2 py-0.5 text-base font-semibold in-fade">{s || "·"}</span>
+          {i > 0 && <span style={{ color: C.muted, opacity: 0.6 }} className={esc.t + " select-none px-px"}>-</span>}
+          {/* El ÚLTIMO segmento suele ser la medida o el rango: el dato que decide. */}
+          <span style={i === segs.length - 1 && segs.length > 1
+            ? { color: C.cyanD, background: C.cyanSoft, borderRadius: 5, fontWeight: 700 }
+            : { color: C.text, borderRadius: 5, fontWeight: 600 }}
+            className={esc.t + " " + esc.p}>{s || "·"}</span>
         </React.Fragment>
       ))}
+      {copiar && (
+        <button onClick={alCopiar} title={copiada ? "Referencia copiada" : "Copiar la referencia"}
+          aria-label={copiada ? "Referencia copiada" : "Copiar la referencia " + ref}
+          style={{ background: "none", border: "none", cursor: "pointer", color: copiada ? C.green : C.muted, minWidth: 32, minHeight: 32 }}
+          className="ml-1 inline-flex items-center justify-center in-hover">
+          {copiada ? <Check size={14} /> : <Copy size={14} />}
+        </button>
+      )}
+    </span>
+  );
+}
+/* Nombre viejo conservado: los sitios que ya lo usaban siguen funcionando. */
+function RefChips({ referencia }) { return <Referencia referencia={referencia} tam="lg" />; }
+
+/* ============================================================================
+   AYUDA CONTEXTUAL — no un manual, ni un tour de bienvenida.
+   ----------------------------------------------------------------------------
+   Aparece EN EL MOMENTO DE DECIDIR (junto al campo que se está llenando), se
+   descarta con un clic y NO VUELVE nunca (queda anotado en este navegador).
+   Un tour se salta y se olvida; esto llega cuando la duda existe de verdad.
+   ============================================================================ */
+function Consejo({ id, children }) {
+  const clave = "inedit:consejo:" + id;
+  const [visible, setVisible] = React.useState(() => {
+    try { return localStorage.getItem(clave) !== "visto"; } catch (e) { return true; }
+  });
+  if (!visible) return null;
+  function descartar() {
+    try { localStorage.setItem(clave, "visto"); } catch (e) {}
+    setVisible(false);
+  }
+  return (
+    <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 8, color: C.text }}
+      className="px-2.5 py-1.5 text-[11px] flex items-start gap-2 in-fade">
+      <Lightbulb size={13} style={{ color: C.cyanD }} className="mt-0.5 shrink-0" />
+      <span className="min-w-0 leading-relaxed">{children}</span>
+      <button onClick={descartar} aria-label="Entendido, no mostrar de nuevo" title="Entendido, no mostrar de nuevo"
+        style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", minWidth: 28, minHeight: 28 }}
+        className="ml-auto shrink-0 in-hover"><X size={13} /></button>
     </div>
   );
 }
 function Stat({ icon, label, value, sub, accent }) {
   return (
-    <div style={{ background: "#FFFFFF", border: "1px solid #CFDCE4", borderRadius: 12 }} className="px-3.5 py-2.5">
-      <div className="flex items-center gap-1.5 mb-0.5" style={{ color: accent ? "#B23A48" : "#0A9FBA" }}>{icon}
-        <span style={{ color: "#5C6B70", fontFamily: F.mono, letterSpacing: "0.08em" }} className="text-[10px] uppercase">{label}</span></div>
-      <div style={{ color: accent ? "#B23A48" : "#1B2A4A", fontFamily: F.mono }} className="text-xl font-bold leading-none">{value}</div>
-      {sub && <div style={{ color: "#5C6B70" }} className="text-[11px] mt-1">{sub}</div>}
+    <div style={{ background: C.sup, border: "1px solid " + C.line, borderRadius: 12 }} className="px-3.5 py-2.5">
+      <div className="flex items-center gap-1.5 mb-0.5" style={{ color: accent ? C.red : C.cyanD }}>{icon}
+        <span style={{ color: C.muted, fontFamily: F.mono, letterSpacing: "0.08em" }} className="text-[10px] uppercase">{label}</span></div>
+      <div style={{ color: accent ? C.red : C.text, fontFamily: F.mono }} className="text-xl font-bold leading-none">{value}</div>
+      {sub && <div style={{ color: C.muted }} className="text-[11px] mt-1">{sub}</div>}
     </div>
   );
 }

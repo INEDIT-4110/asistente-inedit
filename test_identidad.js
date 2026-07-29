@@ -1,0 +1,108 @@
+/* ============================================================================
+   BATERÍA DE IDENTIDAD — Fase 7
+   ----------------------------------------------------------------------------
+   Dos cosas que se rompen EN SILENCIO si nadie las vigila:
+
+   1) TOKEN INEXISTENTE. `style={{ background: C.cyanbg }}` con `cyanbg` sin
+      definir no lanza ningún error: React escribe `undefined` y el fondo
+      simplemente no aparece. Pasó de verdad (9 usos de `C.cyanbg` sin
+      definición, encontrados en la Fase 7). Esta guarda compara lo USADO
+      contra lo DEFINIDO y falla si algo no existe.
+
+   2) CONTRASTE. La paleta tiene números medidos (WCAG 2.1) y deben SEGUIR
+      cumpliéndose si alguien retoca un color. Se recalculan aquí, no se
+      confían a un comentario.
+
+   Sin red, determinista.
+   ============================================================================ */
+const fs = require("fs");
+
+let pass = 0, fail = 0;
+const ok = (n, c, x) => { if (c) { pass++; console.log("  ✓ " + n); } else { fail++; console.log("  ✗ " + n + (x !== undefined ? "  -> " + JSON.stringify(x) : "")); } };
+
+const app = fs.readFileSync(__dirname + "/client/src/App.jsx", "utf8");
+/* Los comentarios se quitan ANTES de buscar tokens: si no, una frase como
+   «el mismo C.x de siempre» se leería como un token fantasma y la guarda
+   daría un falso positivo permanente (que es como mueren las guardas). */
+const codigo = app.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:])\/\/[^\n]*/g, "$1 ");
+
+/* ---------- 1 · Guarda de tokens ---------- */
+const bloque = codigo.match(/const C = \{[\s\S]*?\n\};/);
+const definidas = new Set();
+if (bloque) for (const m of bloque[0].matchAll(/(?:^|[{,]\s*|\n\s*)([a-zA-Z][a-zA-Z0-9]*)\s*:/g)) definidas.add(m[1]);
+const usadas = new Set();
+for (const m of codigo.matchAll(/\bC\.([a-zA-Z][a-zA-Z0-9]*)/g)) usadas.add(m[1]);
+
+const huerfanas = [...usadas].filter((k) => !definidas.has(k));
+ok("todo C.x usado está definido en el objeto C (sin tokens fantasma)", huerfanas.length === 0, huerfanas);
+ok("el objeto C se pudo leer", !!bloque && definidas.size > 5, definidas.size);
+
+/* Los colores de marca son CONSTANTES: no pueden volverse variables de tema. */
+ok("C.marca es negro literal (barra de marca igual en los dos modos)", /marca:\s*"#000000"/.test(app));
+ok("C.sobreMarca es blanco literal", /sobreMarca:\s*"#FFFFFF"/.test(app));
+ok("C.sobreCian es negro literal (blanco sobre cian daría 2.03:1)", /sobreCian:\s*"#000000"/.test(app));
+
+/* Ningún hex de la paleta VIEJA puede volver (navy y compañía). */
+const viejos = ["#1B2A4A", "#131F38", "#0A9FBA", "#E6F8FC", "#EFF4F7", "#CFDCE4", "#F2F7FA", "#22343A", "#5C6B70", "#B23A48"];
+const revividos = viejos.filter((h) => app.includes('"' + h + '"'));
+ok("no reaparecen colores de la paleta vieja (navy/papel frío)", revividos.length === 0, revividos);
+
+/* Los dos modos deben declarar el MISMO juego de variables. */
+const claro = (app.match(/:root \{([\s\S]*?)\}/) || [])[1] || "";
+const bodega = (app.match(/:root\[data-tema="bodega"\] \{([\s\S]*?)\}/) || [])[1] || "";
+const varsDe = (s) => new Set([...s.matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1]));
+const vc = varsDe(claro), vb = varsDe(bodega);
+ok("el modo bodega define TODAS las variables del modo mostrador",
+  vc.size > 10 && [...vc].every((v) => vb.has(v)), [...vc].filter((v) => !vb.has(v)));
+
+/* Toda var(--x) usada en el código debe existir en :root. */
+const usadasVar = new Set([...app.matchAll(/var\((--[a-z0-9-]+)\)/g)].map((m) => m[1]));
+const varsHuerfanas = [...usadasVar].filter((v) => !vc.has(v));
+ok("toda var(--x) usada está declarada en :root", varsHuerfanas.length === 0, varsHuerfanas);
+
+/* ---------- 2 · Contraste medido (WCAG 2.1) ---------- */
+function lin(c) { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+function lum(hex) {
+  const h = hex.replace("#", "");
+  return 0.2126 * lin(parseInt(h.slice(0, 2), 16)) + 0.7152 * lin(parseInt(h.slice(2, 4), 16)) + 0.0722 * lin(parseInt(h.slice(4, 6), 16));
+}
+const ratio = (a, b) => { const l1 = lum(a), l2 = lum(b); const hi = Math.max(l1, l2), lo = Math.min(l1, l2); return (hi + 0.05) / (lo + 0.05); };
+const r2 = (a, b) => Math.round(ratio(a, b) * 100) / 100;
+
+/* Se leen los valores REALES del <style>, no una copia: si alguien cambia un
+   color y rompe el contraste, esta batería lo dice. */
+function valor(bloqueTexto, nombre) {
+  const m = bloqueTexto.match(new RegExp(nombre + ":\\s*(#[0-9A-Fa-f]{6})"));
+  return m ? m[1].toUpperCase() : null;
+}
+const AA = 4.5;
+const casos = [
+  ["mostrador: texto sobre superficie", valor(claro, "--texto"), valor(claro, "--sup"), AA],
+  ["mostrador: texto-2 (secundario) sobre superficie", valor(claro, "--texto-2"), valor(claro, "--sup"), AA],
+  ["mostrador: cian-txt sobre superficie", valor(claro, "--cian-txt"), valor(claro, "--sup"), AA],
+  ["mostrador: ámbar sobre su fondo de badge", valor(claro, "--ambar"), valor(claro, "--ambar-bg"), AA],
+  ["mostrador: rojo sobre su fondo de badge", valor(claro, "--rojo"), valor(claro, "--rojo-bg"), AA],
+  ["mostrador: verde sobre su fondo de badge", valor(claro, "--verde"), valor(claro, "--verde-bg"), AA],
+  ["mostrador: cian-txt sobre cian-suave", valor(claro, "--cian-txt"), valor(claro, "--cian-suave"), AA],
+  ["bodega: texto sobre superficie", valor(bodega, "--texto"), valor(bodega, "--sup"), AA],
+  ["bodega: texto-2 (secundario) sobre superficie", valor(bodega, "--texto-2"), valor(bodega, "--sup"), AA],
+  ["bodega: cian-txt sobre superficie", valor(bodega, "--cian-txt"), valor(bodega, "--sup"), AA],
+  ["bodega: ámbar sobre su fondo de badge", valor(bodega, "--ambar"), valor(bodega, "--ambar-bg"), AA],
+  ["bodega: rojo sobre su fondo de badge", valor(bodega, "--rojo"), valor(bodega, "--rojo-bg"), AA],
+  ["bodega: verde sobre su fondo de badge", valor(bodega, "--verde"), valor(bodega, "--verde-bg"), AA],
+  ["bodega: cian-txt sobre cian-suave", valor(bodega, "--cian-txt"), valor(bodega, "--cian-suave"), AA],
+];
+for (const [nombre, fg, bg, min] of casos) {
+  if (!fg || !bg) { ok(nombre + " (colores legibles del <style>)", false, { fg, bg }); continue; }
+  const m = r2(fg, bg);
+  ok(nombre + ": " + m + ":1 (mín " + min + ")", m >= min, { fg, bg, medido: m });
+}
+
+/* La regla que motivó separar los dos cianes. */
+ok("negro sobre cian puro pasa AA (" + r2("#000000", "#07C7E7") + ":1)", r2("#000000", "#07C7E7") >= AA);
+ok("blanco sobre cian puro NO pasa (" + r2("#FFFFFF", "#07C7E7") + ":1) — por eso el texto encima del cian es negro",
+  r2("#FFFFFF", "#07C7E7") < AA);
+ok("texto sobre la barra de marca (blanco/negro) = 21:1", r2("#FFFFFF", "#000000") === 21);
+
+console.log("\nRESULTADO identidad: " + pass + " ✓ / " + fail + " ✗");
+process.exit(fail ? 1 : 0);
