@@ -11,8 +11,8 @@ CLAUDE.md                 ← este archivo (raíz, en MAYÚSCULAS)
 package.json · .gitignore · .env.example · README.md
 validador_v6.js · test_validador.js        ← el estándar ejecutable (no se tocan)
 calculadora_margen.js · test_calculadora.js ← el motor de precio (no se tocan)
-test_paridad.js · test_clasificacion.js · test_papelera.js  ← baterías que sí crecen por fase
-client/src/App.jsx · client/src/lib/       ← la app React. lib/: storage · asistente · planes · prevuelo · plantillas · producto · precio · clasificacion · lote · papelera
+test_paridad.js · test_clasificacion.js · test_papelera.js · test_inventario.js · test_importacion.js  ← baterías que sí crecen por fase
+client/src/App.jsx · client/src/lib/       ← la app React. lib/: storage · asistente · planes · prevuelo · plantillas · producto · precio · clasificacion · lote · papelera · inventario
 server/index.js · server/db.js · server/planes.js · server/techo.js · server/routes/  ← routes: auth · kv · asistente · uso
 docs/                                      ← documentación (ARRANQUE, SISTEMA_MAESTRO, ESPECIFICACION_CALCULADORA, registros/)
 .claude/skills/ · .claude/commands/        ← herramientas del equipo (SÍ van a git)

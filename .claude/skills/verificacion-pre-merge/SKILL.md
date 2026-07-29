@@ -1,6 +1,6 @@
 ---
 name: verificacion-pre-merge
-description: Checklist obligatorio antes de commitear, subir o fusionar cualquier cambio del Asistente INEDIT. Úsala antes de un push, antes de abrir o fusionar un PR, o cuando termines un bloque de trabajo y creas que está listo. Verifica las baterías de pruebas (hoy cinco: validador, paridad, calculadora, clasificación, papelera), la neutralidad ERP y que ningún secreto se cuele al repo. Si algo falla, NO se sube: se arregla primero.
+description: Checklist obligatorio antes de commitear, subir o fusionar cualquier cambio del Asistente INEDIT. Úsala antes de un push, antes de abrir o fusionar un PR, o cuando termines un bloque de trabajo y creas que está listo. Verifica las baterías de pruebas (hoy siete: validador, paridad, calculadora, clasificación, papelera, inventario, importación), la neutralidad ERP y que ningún secreto se cuele al repo. Si algo falla, NO se sube: se arregla primero.
 ---
 
 # Verificación previa a fusionar
@@ -15,7 +15,7 @@ npm test && grep -ri "alegra" client/ server/ ; git status --short
 
 ## Qué debe salir
 
-**1 · Las baterías — `npm test`, código de salida 0** (hoy cinco; la lista crece por fase)
+**1 · Las baterías — `npm test`, código de salida 0** (hoy siete; la lista crece por fase)
 
 | Batería | Esperado | Qué protege |
 |---|---|---|
@@ -24,6 +24,8 @@ npm test && grep -ri "alegra" client/ server/ ; git status --short
 | `test_calculadora.js` | **32 ✓ / 0 ✗** | El motor de precio (11 casos dorados del Excel) |
 | `test_clasificacion.js` | **≥24 ✓ / 0 ✗** | Higiene de clasificación (duplicado entre categorías, el caso BROCHA) |
 | `test_papelera.js` | **18 ✓ / 0 ✗** | La papelera (frontera de 15 días, tandas, tope por carga) |
+| `test_inventario.js` | **≥23 ✓ / 0 ✗** | Inventario (sin-dato ≠ cero, umbral en dos capas, valor de inventario) |
+| `test_importacion.js` | **≥26 ✓ / 0 ✗** | Importación (faltaDiferenciador por precio distinto, tope por tanda) |
 
 Los conteos exactos suben cuando se añaden casos; lo que no se negocia es **0 ✗** en todas. Cada módulo `lib/` nuevo estrena su batería y se suma aquí (convención desde la 4c).
 
