@@ -12,7 +12,7 @@ export const HOJA_INSTRUCCIONES = "INSTRUCCIONES";
 /* Columnas base y las 5 de precio (solo en el plan con calculadora). */
 export const COLUMNAS_BASE = [
   "DESCRIPCION", "CATEGORIA", "FAMILIA", "MARCA", "MODELO",
-  "USO_APLICACION", "SKU_PROVEEDOR", "CODIGO_BARRAS", "ENLACE",
+  "USO_APLICACION", "SKU_PROVEEDOR", "CODIGO_BARRAS", "ENLACE", "CANTIDAD_INICIAL",
 ];
 export const COLUMNAS_PRECIO = [
   "COSTO_SIN_IVA", "IVA_PROVEEDOR_%", "FLETE_UNIDAD", "MERMA_%", "MARGEN_OBJETIVO_%",
@@ -30,7 +30,14 @@ const ALIAS = {
   sku: ["SKU_PROVEEDOR", "SKU", "Sku"],
   codigoBarras: ["CODIGO_BARRAS", "CodigoBarras", "CÓDIGO_BARRAS", "CodigoDeBarras"],
   enlace: ["ENLACE", "Enlace", "URL", "Url"],
+  cantidadInicial: ["CANTIDAD_INICIAL", "CANTIDAD", "Cantidad", "STOCK", "Stock", "EXISTENCIAS", "Existencias"],
   costoSinIva: ["COSTO_SIN_IVA", "COSTO", "Costo"],
+  /* Fase 6.5: PRECIO DE VENTA — SEPARADO del costo a propósito. Es precio al
+     público, NUNCA un costo: no se mapea a `costoSinIva` ni entra a la
+     calculadora como costo (daría márgenes equivocados). Se lee para (a)
+     detectar "mismo nombre, precio distinto" en el pre-vuelo y (b) guardarse
+     tal cual como precio del producto en la importación. */
+  precioVenta: ["PRECIO_VENTA", "PrecioVenta", "PRECIO_DE_VENTA", "PRECIO VENTA", "PRECIO", "Precio", "PVP"],
   ivaProveedor: ["IVA_PROVEEDOR_%", "IVA_PROVEEDOR", "IVA"],
   fleteUnidad: ["FLETE_UNIDAD", "FLETE", "Flete"],
   merma: ["MERMA_%", "MERMA", "Merma"],
@@ -118,6 +125,8 @@ export function leerLibro(libro, XLSX) {
       categoria: celda(r, "categoria"), familia: celda(r, "familia"),
       marca: celda(r, "marca"), modelo: celda(r, "modelo"), uso: celda(r, "uso"),
       sku: celda(r, "sku"), codigoBarras: celda(r, "codigoBarras"), enlace: celda(r, "enlace"),
+      cantidadInicial: celda(r, "cantidadInicial"), // Fase 6: conteo inicial opcional
+      precioVenta: celda(r, "precioVenta"),         // Fase 6.5: precio de venta (NO costo)
       precio: {
         costoSinIva: celda(r, "costoSinIva"), ivaProveedor: celda(r, "ivaProveedor"),
         fleteUnidad: celda(r, "fleteUnidad"), merma: celda(r, "merma"),
@@ -135,7 +144,7 @@ export function filaDesdeTexto(linea) {
   return {
     descripcion: String(linea || "").trim(),
     categoria: "", familia: "", marca: "", modelo: "", uso: "",
-    sku: "", codigoBarras: "", enlace: "",
+    sku: "", codigoBarras: "", enlace: "", cantidadInicial: "", precioVenta: "",
     precio: { costoSinIva: "", ivaProveedor: "", fleteUnidad: "", merma: "", margenObjetivo: "" },
     origen: "texto",
   };

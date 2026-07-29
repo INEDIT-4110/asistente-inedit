@@ -1,5 +1,5 @@
 const express = require("express");
-const { consultar, esTransitorio, fusionar, reclamar, renovar, liberar } = require("../db");
+const { consultar, esTransitorio, fusionar, reclamar, renovar, liberar, ajustarInventario, fijarInventario } = require("../db");
 const { prefijoPermitido } = require("./auth");
 
 const router = express.Router();
@@ -223,6 +223,33 @@ router.post("/liberar", async (req, res) => {
   } catch (e) {
     if (esTransitorio(e)) return res.status(503).json({ error: "No se pudo liberar la reserva." });
     return res.status(500).json({ error: "No se pudo liberar la reserva." });
+  }
+});
+
+/* POST /api/kv/inventario  { key, delta }  -> ajuste atómico (venta/reposición)
+                            { key, set }    -> fijar absoluto (conteo inicial/corrección)
+   Ambos clampan a 0 en el servidor (ver ajustarInventario/fijarInventario).
+   Devuelve { anterior, nuevo } para que el cliente refresque con la verdad y
+   avise si un decremento chocó contra el 0. */
+router.post("/inventario", async (req, res) => {
+  try {
+    const { key, delta, set } = req.body || {};
+    if (typeof key !== "string" || !key) return res.status(400).json({ error: "Falta 'key'." });
+    let r;
+    if (set !== undefined) {
+      if (!Number.isFinite(Number(set))) return res.status(400).json({ error: "'set' debe ser un número." });
+      r = await fijarInventario(key, Number(set));
+    } else if (delta !== undefined) {
+      if (!Number.isFinite(Number(delta))) return res.status(400).json({ error: "'delta' debe ser un número." });
+      r = await ajustarInventario(key, Number(delta));
+    } else {
+      return res.status(400).json({ error: "Indica 'delta' (ajuste) o 'set' (fijar)." });
+    }
+    if (!r.ok) return res.status(404).json({ error: "El producto no existe (quizá se borró en otra pestaña)." });
+    return res.json({ ok: true, anterior: r.anterior, nuevo: r.nuevo });
+  } catch (e) {
+    if (esTransitorio(e)) return res.status(503).json({ error: "La base de datos está despertando. El inventario no cambió; reintenta." });
+    return res.status(500).json({ error: "No se pudo actualizar el inventario." });
   }
 });
 

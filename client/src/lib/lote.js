@@ -15,6 +15,10 @@ export const FALLOS_SEGUIDOS_TOPE = 5; // umbral del cortacircuitos
 
 export function claveEstado(wsId) { return "lote:" + wsId + ":estado"; }
 export function claveReclamo(wsId) { return "lote:" + wsId + ":reclamo"; }
+/* Fase 6.5: la lista cruda (texto + Excel) ANTES de procesar, persistida para
+   que sobreviva a una recarga. Antes vivía solo en memoria de React y se perdía
+   con la pestaña. Se limpia cuando el proceso toma posesión de la lista. */
+export function claveBorrador(wsId) { return "lote:" + wsId + ":borrador"; }
 
 /* Estado inicial de un lote que empieza. `hechas` guarda ÍNDICES de la lista
    original: así se sabe exactamente qué falta aunque el orden se conserve. */
@@ -55,6 +59,21 @@ export function indicesPorProcesar(estado, incluirErrores = false) {
 export function estaInacabado(estado) {
   if (!estado || !Array.isArray(estado.lineas) || !estado.lineas.length) return false;
   return indicesPorProcesar(estado, false).length > 0;
+}
+
+/* Tope POR TANDA (Fase 6.5): de los índices que faltan, cuántos se procesan en
+   ESTA corrida. El resto NO se pierde — sigue en `estado.lineas` como "por
+   procesar", retomable con `indicesPorProcesar`/`retomarLote`.
+
+   Reemplaza al viejo `lineas.slice(0, LIM)` de procesarLote, que TRUNCABA la
+   lista guardada: lo que pasaba del tope se evaporaba con solo un aviso
+   pasajero (el bug que se comió ~280 productos). Ahora el tope pacea el
+   procesamiento; nunca descarta datos. Con tope <= 0 o no numérico no capa. */
+export function proximaTanda(indices, tope) {
+  const lista = Array.isArray(indices) ? indices : [];
+  const t = Number(tope);
+  if (!Number.isFinite(t) || t <= 0) return lista.slice();
+  return lista.slice(0, t);
 }
 
 /* Resumen para la pregunta de retomar. Nunca se retoma solo: reanudar algo que

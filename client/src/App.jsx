@@ -4,12 +4,13 @@ import { Send, Plus, Pencil, Trash2, Check, X, ChevronDown, ChevronRight,
   MessageSquare, Package, Building2, Upload, Download, Link2, AlertTriangle,
   ListPlus, Brain, Store, PlayCircle, RotateCcw, Search, ShieldCheck,
   ClipboardList, GraduationCap, Layers, Hash, LogOut, Eye } from "lucide-react";
-import { storage, usoDeHoy, reserva } from "./lib/storage.js";
+import { storage, usoDeHoy, reserva, inventario as invApi } from "./lib/storage.js";
 import * as Lote from "./lib/lote.js";
 import { claveProducto, PREFIJO_PRODUCTOS, guardarProducto } from "./lib/producto.js";
 import * as Precio from "./lib/precio.js";
 import { auditarClasificacion, categoriasSimilares, familiasSimilares } from "./lib/clasificacion.js";
 import * as Papelera from "./lib/papelera.js";
+import * as Inventario from "./lib/inventario.js";
 /* El motor de precio se importa del archivo CONGELADO de la raíz — no hay copia
    en el cliente. Ver el alias en vite.config.js y la Parte 2 de la
    especificación: las tres vías importan el mismo archivo, para que corregir
@@ -18,7 +19,7 @@ import * as Calc from "@calculadora";
 import { llamadaAPI } from "./lib/asistente.js";
 import { PLANES, PLAN_POR_DEFECTO, PREFIJO_PLANES, clavePlan, normalizarPlan, slugEmpresa, puede, limite } from "./lib/planes.js";
 import * as Plantillas from "./lib/plantillas.js";
-import { revisar, indicesAExcluir, tiposExcluiblesPorDefecto, TIPOS } from "./lib/prevuelo.js";
+import { revisar, indicesAExcluir, tiposExcluiblesPorDefecto, TIPOS, claveComparacion } from "./lib/prevuelo.js";
 
 /* ============================================================================
    SISTEMA INEDIT — Asistente de Estandarización de Productos · V1
@@ -256,8 +257,17 @@ function extraerJSON(text) {
    (la clave nunca sale del servidor) y envía el system en dos partes para la
    caché de prompts. */
 function conocimientoNegocio(catalogo, ap) {
-  const fams = [...new Set(catalogo.map((p) => (p.familia || "").toUpperCase()).filter(Boolean))];
-  const cats = [...new Set(catalogo.map((p) => (p.categoria || "").toUpperCase()).filter(Boolean))];
+  /* Fase 6.5: se deduplican familias/categorías PLEGANDO ACENTOS (misma clave
+     que el pre-vuelo). Antes solo se subían a mayúsculas: "ILUMINACIÓN" e
+     "ILUMINACION" se le presentaban a la IA como DOS, y la invitaban a crear la
+     variante duplicada. Se muestra una sola ortografía (la primera vista). */
+  const dedupSinAcentos = (valores) => {
+    const m = new Map();
+    for (const v of valores) { const k = claveComparacion(v); if (k && !m.has(k)) m.set(k, String(v).toUpperCase()); }
+    return [...m.values()];
+  };
+  const fams = dedupSinAcentos(catalogo.map((p) => p.familia).filter(Boolean));
+  const cats = dedupSinAcentos(catalogo.map((p) => p.categoria).filter(Boolean));
   const refs = catalogo.slice(0, 60).map((p) => p.referencia).filter(Boolean);
   const ejemplos = catalogo.slice(0, 3).map((p) => p.nombre + " -> " + p.referencia);
   const dict = Object.entries((ap && ap.dict) || {}).map(([pal, cod]) => cod + " = " + pal);
@@ -315,16 +325,27 @@ function respuestaSuficiente(r) {
 
 /* ---- Agrupación y filtro del catálogo (Familia -> Categoría -> Producto) ---- */
 function agrupar(catalogo) {
-  const fam = {};
+  /* Fase 6.5: se agrupa por clave SIN ACENTOS (igual que el pre-vuelo y el
+     conocimiento del negocio), para que "ILUMINACIÓN" e "ILUMINACION" caigan en
+     un solo grupo en vez de dos. El nombre mostrado es el primero visto. */
+  const fam = {};        // claveFam -> { claveCat -> productos[] }
+  const nomFam = {};     // claveFam -> nombre a mostrar
+  const nomCat = {};     // "claveFam|claveCat" -> nombre a mostrar
   for (const p of catalogo) {
-    const f = (p.familia || "SIN FAMILIA").toUpperCase();
-    const c = (p.categoria || "SIN CATEGORÍA").toUpperCase();
-    (fam[f] = fam[f] || {}); (fam[f][c] = fam[f][c] || []).push(p);
+    const fDisp = (p.familia || "SIN FAMILIA").toUpperCase();
+    const cDisp = (p.categoria || "SIN CATEGORÍA").toUpperCase();
+    const fKey = claveComparacion(fDisp) || fDisp;
+    const cKey = claveComparacion(cDisp) || cDisp;
+    if (!nomFam[fKey]) nomFam[fKey] = fDisp;
+    const ck = fKey + "|" + cKey;
+    if (!nomCat[ck]) nomCat[ck] = cDisp;
+    (fam[fKey] = fam[fKey] || {});
+    (fam[fKey][cKey] = fam[fKey][cKey] || []).push(p);
   }
-  return Object.keys(fam).sort().map((f) => ({
-    familia: f,
-    categorias: Object.keys(fam[f]).sort().map((c) => ({
-      categoria: c, productos: fam[f][c].sort((a, b) => (a.nombre || "").localeCompare(b.nombre || "")),
+  return Object.keys(fam).sort((a, b) => nomFam[a].localeCompare(nomFam[b])).map((fKey) => ({
+    familia: nomFam[fKey],
+    categorias: Object.keys(fam[fKey]).sort((a, b) => nomCat[fKey + "|" + a].localeCompare(nomCat[fKey + "|" + b])).map((cKey) => ({
+      categoria: nomCat[fKey + "|" + cKey], productos: fam[fKey][cKey].sort((a, b) => (a.nombre || "").localeCompare(b.nombre || "")),
     })),
   }));
 }
@@ -422,6 +443,8 @@ export default function App({ onSalir }) {
   const [calc, setCalc] = useState({ campos: { costoSinIva: "", objetivo: "", categoria: "", fleteUnitario: "", merma: "", rotacion: "", precioMercado: "" }, resultado: null, errores: [] });
   const [cfgAbierta, setCfgAbierta] = useState(false);
   const [ofrecerPrecio, setOfrecerPrecio] = useState(null); // { id, nombre, categoria } tras guardar
+  const [ofrecerCantidad, setOfrecerCantidad] = useState(null); // { id, nombre } tras guardar — SOLO chat interactivo
+  const [confFijar, setConfFijar] = useState(null); // { id, nombre, actual, valor } confirmación ligera de "fijar a X"
   const [precios, setPrecios] = useState({});               // idProducto -> registro de precio
   const scrollRef = useRef(null);
   const fileRef = useRef(null);
@@ -562,6 +585,15 @@ export default function App({ onSalir }) {
       const estado = g && g.value ? JSON.parse(g.value) : null;
       if (Lote.estaInacabado(estado)) setRetomar({ wsId: id, estado, resumen: Lote.resumenParaRetomar(estado) });
     } catch (e) { /* sin progreso recuperable: no es un fallo que deba molestar */ }
+
+    /* Fase 6.5: BORRADOR de la lista (texto + Excel) que quedó sin procesar antes
+       de una recarga. Reemplaza lo que hubiera en pantalla, así al cambiar de
+       negocio la lista no se mezcla entre negocios. */
+    try {
+      const b = await storage.get(Lote.claveBorrador(id));
+      const borr = b && b.value ? JSON.parse(b.value) : null;
+      setLote((prev) => ({ ...prev, texto: (borr && borr.texto) || "", filas: (borr && Array.isArray(borr.filas)) ? borr.filas : [], revision: null }));
+    } catch (e) { setLote((prev) => ({ ...prev, texto: "", filas: [], revision: null })); }
   }
   /* UNA petición con los conteos de todos los negocios, en vez de una por
      negocio trayendo todas sus claves solo para medir su longitud. */
@@ -811,6 +843,18 @@ export default function App({ onSalir }) {
     if (r.guardado) setPrecios((p) => ({ ...p, [idProducto]: r.registro }));
     return r;
   }
+  /* Fase 6.5: precio de venta IMPORTADO tal cual (columna PRECIO_VENTA). NO pasa
+     por la calculadora ni se trata como costo — se guarda como el precio del
+     producto, marcado "IMPORTADO" para que se vea que no es un cálculo. Si no
+     viene PRECIO_VENTA, el producto se importa SIN precio (no se inventa nada). */
+  async function guardarPrecioImportado(idProducto, precioVenta) {
+    const registro = { idProducto, precioFinal: precioVenta, decision: "IMPORTADO", origen: "importado", calculadoEn: Date.now() };
+    try {
+      await escribirProducto(Precio.PREFIJO_PRECIOS(wsId) + idProducto, JSON.stringify(registro));
+      setPrecios((p) => ({ ...p, [idProducto]: registro }));
+      return { guardado: true };
+    } catch (e) { return { guardado: false }; }
+  }
   async function guardarPrecioDesdeCalculadora() {
     if (!ofrecerPrecio || !calc.resultado) return;
     const r = await ponerPrecio(ofrecerPrecio.id, calc.resultado);
@@ -872,6 +916,10 @@ export default function App({ onSalir }) {
     if (puede(planDe(empresaIdDe(ws)).plan, "calculadora")) {
       setOfrecerPrecio({ id: r.item.id, nombre: r.item.nombre, categoria: r.item.categoria });
     }
+    /* Fase 6: ofrecer el conteo inicial — SOLO aquí, en el chat interactivo.
+       El lote NUNCA pregunta cantidad (lo toma de la columna CANTIDAD_INICIAL).
+       Opcional: si no responde, el producto queda SIN DATO de inventario. */
+    setOfrecerCantidad({ id: r.item.id, nombre: r.item.nombre });
     setAviso({ tipo: "ok", texto: "Guardado en " + ws.submarca + ": " + r.item.nombre + " (" + r.item.referencia + ")."
       + (r.aprendio ? (r.aprendizajeGuardado
           ? " El negocio aprendió nuevas abreviaturas/sinónimos."
@@ -880,6 +928,38 @@ export default function App({ onSalir }) {
     nuevaConversacion(ws);
   }
   function descartar() { setProducto(null); setValidacion(null); setPropuestas([]); }
+
+  /* ---------------- Inventario (Fase 6) ----------------
+     El +/- y el fijar van por el servidor ATÓMICO (ver storage.inventario), no
+     reescribiendo el producto: dos ventas simultáneas no se pisan. El cliente
+     refresca `cantidad` con el valor que devuelve el servidor, no con una copia
+     local que otra pestaña pudo mover. */
+  async function ajustarStock(id, delta) {
+    try {
+      const r = await invApi.ajustar(claveProducto(wsId, id), delta);
+      setCatalogo((cat) => cat.map((p) => (p.id === id ? { ...p, cantidad: r.nuevo } : p)));
+      // Si un decremento chocó contra el 0, el usuario tiene que verlo (no solo el servidor).
+      if (delta < 0 && r.anterior + delta < 0) {
+        setAviso({ tipo: "err", texto: "Solo quedaban " + r.anterior + " unidad(es): el stock quedó en 0, no se pudo descontar de más." });
+      }
+    } catch (e) { setAviso({ tipo: "err", texto: "No se pudo ajustar el inventario (la base no respondió). Reintenta." }); }
+  }
+  async function fijarCantidad(id, valor) {
+    try {
+      const r = await invApi.fijar(claveProducto(wsId, id), valor);
+      setCatalogo((cat) => cat.map((p) => (p.id === id ? { ...p, cantidad: r.nuevo } : p)));
+      return r;
+    } catch (e) { setAviso({ tipo: "err", texto: "No se pudo fijar el inventario (la base no respondió). Reintenta." }); return null; }
+  }
+  /* Oferta de cantidad tras guardar en el chat (opcional). */
+  async function responderOfrecerCantidad(valor) {
+    if (!ofrecerCantidad) return;
+    const n = Math.max(0, Math.trunc(Number(valor)));
+    if (!Number.isFinite(n)) { setOfrecerCantidad(null); return; }
+    const r = await fijarCantidad(ofrecerCantidad.id, n);
+    if (r) setAviso({ tipo: "ok", texto: "Inventario de " + ofrecerCantidad.nombre + ": " + r.nuevo + " unidad(es)." });
+    setOfrecerCantidad(null);
+  }
 
   /* ---------------- Catálogo: edición / borrado ---------------- */
   function abrirEdicion(p) { setEditId(p.id); setEditData({ ...p }); }
@@ -1039,7 +1119,9 @@ export default function App({ onSalir }) {
     let items = catalogo;
     if (soloFamilia) items = catalogo.filter((p) => (p.familia || "SIN FAMILIA").toUpperCase() === soloFamilia);
     if (!items.length) { setAviso({ tipo: "err", texto: "No hay productos para exportar." }); return; }
-    const filas = items.map((p) => ({ Familia: p.familia || "", Categoria: p.categoria || "", Nombre: p.nombre || "", Referencia: p.referencia || "", Marca: p.marca || "", Modelo: p.modelo || "", Nivel: p.nivel || "", CodigoBarras: p.codigoBarras || "", Enlace: p.enlace || "" }));
+    /* Fase 6: la columna Cantidad distingue SIN DATO (celda vacía) de confirmado
+       en 0 — no mostrar como conteo confirmado lo que nunca se registró. */
+    const filas = items.map((p) => ({ Familia: p.familia || "", Categoria: p.categoria || "", Nombre: p.nombre || "", Referencia: p.referencia || "", Marca: p.marca || "", Modelo: p.modelo || "", Nivel: p.nivel || "", CodigoBarras: p.codigoBarras || "", Enlace: p.enlace || "", Cantidad: Inventario.tieneDato(p.cantidad) ? p.cantidad : "" }));
     descargarWB((soloFamilia ? soloFamilia.replace(/\s+/g, "_") : "Catalogo_" + ws.submarca.replace(/\s+/g, "_")) + ".xlsx", filas);
   }
   function importarEstructurado(e) {
@@ -1066,6 +1148,10 @@ export default function App({ onSalir }) {
             marca: String(r.Marca || "").trim() || null, modelo: String(r.Modelo || "").trim() || null,
             nivel: Number(r.Nivel) || 1, codigoBarras: String(r.CodigoBarras || "").trim(), enlace: urlSegura(r.Enlace), atributos: {},
           };
+          /* Fase 6: conteo inicial opcional. Solo se fija si viene un número
+             (0 incluido = confirmado en cero); columna vacía -> SIN DATO. */
+          const cantIni = String(r.CANTIDAD_INICIAL ?? r.Cantidad ?? r.CANTIDAD ?? r.Stock ?? r.STOCK ?? "").trim();
+          if (cantIni !== "" && Number.isFinite(Number(cantIni))) prod.cantidad = Math.max(0, Math.trunc(Number(cantIni)));
           const v = validar(prod, base);
           // Se encadena en `base` para que la fila 20 no repita la referencia
           // de la fila 3 del mismo archivo.
@@ -1146,7 +1232,11 @@ export default function App({ onSalir }) {
         /* Las columnas se conservan VIVAS: clasificación para pasarla a la IA
            como dato ya dado (Fase 2b) y precio para la calculadora (Fase 4).
            Antes se aplanaba todo a texto y se perdían. */
-        setLote((prev) => ({ ...prev, filas: [...(prev.filas || []), ...r.filas], revision: null }));
+        setLote((prev) => {
+          const filas = [...(prev.filas || []), ...r.filas];
+          guardarBorradorLote(wsId, prev.texto || "", filas); // Fase 6.5: sobrevive a recarga
+          return { ...prev, filas, revision: null };
+        });
         setAviso({ tipo: "ok", texto: r.filas.length + " filas leídas de la hoja «" + r.hoja + "». Revísalas antes de procesar." });
       } catch (er) { setAviso({ tipo: "err", texto: "No pude leer el Excel de lista. Usa la Plantilla lista IA." }); }
     };
@@ -1163,7 +1253,7 @@ export default function App({ onSalir }) {
   function ejecutarPrevuelo() {
     const filas = filasDelLote();
     if (!filas.length) { setAviso({ tipo: "err", texto: "No hay nada que revisar: pega una lista o carga un Excel." }); return; }
-    const resultado = revisar(filas, { catalogo, ejemplos: Plantillas.DESCRIPCIONES_EJEMPLO });
+    const resultado = revisar(filas, { catalogo, ejemplos: Plantillas.DESCRIPCIONES_EJEMPLO, precios });
     setLote((prev) => ({ ...prev, revision: { resultado, excluir: tiposExcluiblesPorDefecto(resultado) } }));
   }
   /* ==========================================================================
@@ -1205,6 +1295,19 @@ export default function App({ onSalir }) {
     try { await reserva.liberar(Lote.claveReclamo(wsIdDestino), duenioRef.current); }
     catch (e) { console.warn("[INEDIT] No se pudo liberar la reserva del lote:", e && e.message); }
   }
+  /* Fase 6.5: BORRADOR de la lista (texto + Excel) ANTES de procesar. Persistido
+     para que sobreviva a una recarga —antes vivía solo en memoria de React y una
+     recarga con 393 líneas cargadas las perdía—. Aislado como guardarProgreso:
+     su fallo no rompe nada, el borrador es comodidad, no la verdad. Se limpia
+     cuando el proceso toma posesión de la lista (pasa a `estado`, retomable). */
+  async function guardarBorradorLote(wsIdDestino, texto, filas) {
+    try { await storage.set(Lote.claveBorrador(wsIdDestino), JSON.stringify({ texto: texto || "", filas: filas || [] })); }
+    catch (e) { console.warn("[INEDIT] No se pudo guardar el borrador del lote:", e && e.message); }
+  }
+  async function limpiarBorradorLote(wsIdDestino) {
+    try { await storage.delete(Lote.claveBorrador(wsIdDestino)); }
+    catch (e) { console.warn("[INEDIT] No se pudo limpiar el borrador del lote:", e && e.message); }
+  }
 
   async function procesarLote() {
     const plan = planDe(empresaIdDe(ws)).plan;
@@ -1227,7 +1330,7 @@ export default function App({ onSalir }) {
        procesa todavía: el usuario ve qué se va a quitar y confirma con un
        segundo clic. Nunca se excluye nada a sus espaldas. */
     if (!lote.revision) {
-      const resultado = revisar(filas, { catalogo, ejemplos: Plantillas.DESCRIPCIONES_EJEMPLO });
+      const resultado = revisar(filas, { catalogo, ejemplos: Plantillas.DESCRIPCIONES_EJEMPLO, precios });
       const excluir = tiposExcluiblesPorDefecto(resultado);
       setLote((prev) => ({ ...prev, revision: { resultado, excluir } }));
       const nFuera = indicesAExcluir(resultado, excluir).size;
@@ -1250,12 +1353,17 @@ export default function App({ onSalir }) {
        de la fila 7 pegado a la descripción de la 8. */
     const conDesc = filas.filter((f) => f.descripcion);
     let lineas = conDesc.map((f) => f.descripcion);
-    let datosFila = conDesc.map((f) => ({ categoria: f.categoria || "", precio: f.precio || {} }));
+    let datosFila = conDesc.map((f) => ({ categoria: f.categoria || "", precio: f.precio || {}, cantidadInicial: f.cantidadInicial || "", precioVenta: f.precioVenta || "" }));
     /* Excluirlo todo dejaba la lista vacía y el botón no hacía nada, sin decir
        por qué. Un no-op mudo se lee como que la app se colgó. */
     if (!lineas.length) { setAviso({ tipo: "err", texto: "No queda ninguna fila: la revisión las excluyó todas. Desmarca algún grupo abajo para procesarlas." }); return; }
-    let recorte = 0;
-    if (lineas.length > LIM) { recorte = lineas.length - LIM; lineas = lineas.slice(0, LIM); datosFila = datosFila.slice(0, LIM); }
+    /* Fase 6.5: el tope del plan es POR TANDA, NO un recorte. Antes aquí se hacía
+       `lineas.slice(0, LIM)` y el excedente se EVAPORABA (con solo un aviso
+       pasajero): el bug que se comió ~280 productos. Ahora la lista COMPLETA
+       entra al estado; correrLote procesa hasta LIM por tanda y el resto queda
+       persistido y retomable. Nada se descarta. */
+    const estaTanda = Math.min(lineas.length, LIM);
+    const sobreTope = lineas.length - estaTanda;
 
     /* AVISO PREVIO DEL TECHO. Se consulta ANTES de gastar: descubrir a mitad de
        un lote de 300 que la cuota se acabó en la línea 40 es la peor forma de
@@ -1263,16 +1371,22 @@ export default function App({ onSalir }) {
        se muestra un número de "restantes" que nadie verificó. */
     const uso = await usoDeHoy(empresaIdDe(ws));
     const partes = [];
-    if (recorte) partes.push("Tu plan " + PLANES[plan].nombre + " procesa hasta " + LIM + " líneas por lote: quedan " + recorte + " fuera de esta tanda.");
-    if (uso.ok && uso.restantes < lineas.length) {
-      partes.push("Hoy te quedan " + uso.restantes + " de " + uso.techo + " productos y vas a procesar " + lineas.length + ": el lote se detendrá al llegar al techo.");
+    const hayTecho = (uso.ok && uso.restantes < estaTanda) || !uso.ok;
+    if (sobreTope) partes.push("Tu plan " + PLANES[plan].nombre + " procesa hasta " + LIM + " líneas por tanda: se procesan " + estaTanda + " ahora y las " + sobreTope + " restantes quedan listas para retomar (no se pierden).");
+    if (uso.ok && uso.restantes < estaTanda) {
+      partes.push("Hoy te quedan " + uso.restantes + " de " + uso.techo + " productos y vas a procesar " + estaTanda + ": el lote se detendrá al llegar al techo.");
     } else if (!uso.ok) {
       partes.push("No pude verificar tu consumo de hoy, así que no sé cuánta cuota te queda.");
     }
-    if (partes.length) setAviso({ tipo: "err", texto: partes.join(" ") });
+    if (partes.length) setAviso({ tipo: hayTecho ? "err" : "ok", texto: partes.join(" ") });
 
     const estado = Lote.estadoNuevo(lineas);
-    estado.datosFila = datosFila;   // costo/margen/categoría de la plantilla, por índice
+    estado.datosFila = datosFila;   // costo/margen/categoría/precioVenta de la plantilla, por índice
+    /* Fase 6.5 (corrección 4): el proceso toma posesión de la lista -> se LIMPIA
+       el borrador y la lista en pantalla. El excedente NO se pierde: vive en
+       `estado`, retomable. Así no invita a reprocesar y volver a gastar tokens. */
+    await limpiarBorradorLote(wsId);
+    setLote((prev) => ({ ...prev, texto: "", filas: [], revision: null }));
     await correrLote(estado, Lote.indicesPorProcesar(estado, false));
   }
 
@@ -1301,12 +1415,19 @@ export default function App({ onSalir }) {
     }
     arrancarLatido(claveRec);
 
+    /* Fase 6.5: TOPE POR TANDA. De lo que falta, se procesa hasta LIM en ESTA
+       corrida; el resto sigue "por procesar" en el estado (persistido) y se
+       ofrece retomar al terminar. Antes el excedente se truncaba en procesarLote
+       y se evaporaba; ahora solo pacea el procesamiento, nunca descarta datos. */
+    const LIM = limite(planDe(empresaIdDe(ws)).plan, "lote_max");
+    const tanda = Lote.proximaTanda(porHacer, LIM);
+
     const estado = { ...estadoInicial, hechas: [...(estadoInicial.hechas || [])],
       pendientes: [...(estadoInicial.pendientes || [])], errores: [...(estadoInicial.errores || [])],
       guardados: [...(estadoInicial.guardados || [])] };
     const lineas = estado.lineas;
     setRetomar(null);
-    setLote((prev) => ({ ...prev, procesando: true, progreso: { done: 0, total: porHacer.length },
+    setLote((prev) => ({ ...prev, procesando: true, progreso: { done: 0, total: tanda.length },
       resultados: { ok: estado.guardados.map((g) => ({ linea: g.linea, item: g, avisos: g.avisos })),
         pendientes: [...estado.pendientes], errores: [...estado.errores] } }));
     let base = [...catalogo];
@@ -1317,8 +1438,8 @@ export default function App({ onSalir }) {
     const res = { ok: estado.guardados.map((g) => ({ linea: g.linea, item: g, avisos: g.avisos })),
       pendientes: [...estado.pendientes], errores: [...estado.errores] };
     let seguidos = 0, ultimoMotivo = "";
-    for (let n = 0; n < porHacer.length; n++) {
-      const i = porHacer[n];
+    for (let n = 0; n < tanda.length; n++) {
+      const i = tanda[n];
       const linea = lineas[i];
       /* CORTACIRCUITOS. Los cinco datos del mensaje son obligatorios, igual que
          el 429 del techo dice plan, techo y usadas: qué umbral se cruzó y su
@@ -1341,6 +1462,12 @@ export default function App({ onSalir }) {
         if (r && r.estado === "ok" && r.producto) {
           const v = validar(r.producto, base);
           if (v.ok) {
+            /* Fase 6: conteo inicial del LOTE (columna CANTIDAD_INICIAL) se
+               inyecta en el producto ANTES de guardar — una sola escritura, sin
+               request extra (es creación, no hay concurrencia). En el lote NO se
+               pregunta cantidad: eso es exclusivo del chat interactivo. */
+            const cantIniLote = String(((estado.datosFila || [])[i] || {}).cantidadInicial || "").trim();
+            if (cantIniLote !== "" && Number.isFinite(Number(cantIniLote))) r.producto.cantidad = Math.max(0, Math.trunc(Number(cantIniLote)));
             /* Misma pieza que usan el chat y la importación: escribir y aprender
                en zonas separadas, y `guardado` refleja SOLO la escritura. Si la
                base no respondió, la línea no se cuenta como guardada — antes se
@@ -1386,7 +1513,17 @@ export default function App({ onSalir }) {
               try {
                 const dat = (estado.datosFila || [])[i] || { categoria: "", precio: {} };
                 const catFila = dat.categoria || g.item.categoria || "";
-                if (!String(dat.precio.costoSinIva || "").trim()) {
+                const ventaFila = String(dat.precioVenta || "").trim();
+                if (ventaFila) {
+                  /* Fase 6.5: PRECIO_VENTA importado TAL CUAL — nunca como costo,
+                     nunca a la calculadora. Se guarda como el precio del producto.
+                     La calculadora vinculada (Fase 4) queda para el uso diario. */
+                  const pv = Precio.parsearMonto(ventaFila);
+                  if (pv.ok && !pv.vacio) {
+                    const pr = await guardarPrecioImportado(g.item.id, pv.valor);
+                    reg.precio = pv.valor; reg.estadoPrecio = pr.guardado ? "importado" : Precio.NO_GUARDADO;
+                  } else { reg.estadoPrecio = Precio.SIN_COSTO; }
+                } else if (!String(dat.precio.costoSinIva || "").trim()) {
                   reg.estadoPrecio = Precio.SIN_COSTO;
                 } else {
                   const m = Precio.resolverMargen(cfgPrecio, catFila, dat.precio.margenObjetivo);
@@ -1448,7 +1585,7 @@ export default function App({ onSalir }) {
           const sinTocar = Lote.indicesPorProcesar(estado, false).length;
           await guardarProgreso(wsId, estado);
           await soltarLote(wsId);
-          setLote((prev) => ({ ...prev, progreso: { done: n, total: porHacer.length },
+          setLote((prev) => ({ ...prev, progreso: { done: n, total: tanda.length },
             resultados: { ok: [...res.ok], pendientes: [...res.pendientes], errores: [...res.errores] }, procesando: false }));
           setCatalogo(base);
           setAviso({ tipo: "err", texto: "Se detuvo el lote: alcanzaste el límite de "
@@ -1465,13 +1602,22 @@ export default function App({ onSalir }) {
       // Efecto secundario aislado: si el progreso no se guarda, lo ya escrito
       // sigue escrito y la línea sigue marcada como hecha.
       await guardarProgreso(wsId, estado);
-      setLote((prev) => ({ ...prev, progreso: { done: n + 1, total: porHacer.length },
+      setLote((prev) => ({ ...prev, progreso: { done: n + 1, total: tanda.length },
         resultados: { ok: [...res.ok], pendientes: [...res.pendientes], errores: [...res.errores] } }));
     }
     await guardarProgreso(wsId, estado);
     await soltarLote(wsId);
     setCatalogo(base);
     setLote((prev) => ({ ...prev, procesando: false }));
+    /* Fase 6.5: si el tope POR TANDA dejó líneas sin procesar, se OFRECE retomar
+       (nunca se retoma solo: gastar sin permiso es peor). El excedente vive en el
+       estado persistido, así que también aparecería al recargar; esto solo evita
+       tener que recargar para continuar. */
+    const faltanTanda = Lote.indicesPorProcesar(estado, false).length;
+    if (faltanTanda > 0) {
+      setRetomar({ wsId, estado, resumen: Lote.resumenParaRetomar(estado) });
+      setAviso({ tipo: "ok", texto: "Procesé esta tanda. Quedan " + faltanTanda + " línea(s) por procesar (tope por tanda del plan): retómalas cuando quieras — están guardadas, no se pierden." });
+    }
   }
   /* Retomar: solo tras decir que sí. `incluirErrores` decide si las líneas que
      fallaron vuelven a intentarse — un 503 pasajero lo merece, un producto mal
@@ -1636,6 +1782,22 @@ export default function App({ onSalir }) {
         </div>
       )}
 
+      {/* Fase 6: oferta de cantidad, SOLO en el chat interactivo (nunca en lote).
+          Opcional; si no responde, el producto queda sin dato de inventario. */}
+      {ofrecerCantidad && vista === "crear" && (
+        <div style={{ background: C.cyanbg, color: C.cyanD, borderBottom: "1px solid " + C.cyan }} className="px-5 py-2 text-sm in-fade flex items-center justify-between flex-wrap gap-2">
+          <span className="flex items-center gap-2"><Package size={15} />¿Cuántas unidades tienes de <b>{ofrecerCantidad.nombre}</b>?</span>
+          <span className="flex gap-2 items-center">
+            <input type="number" min="0" placeholder="0" autoFocus
+              onKeyDown={(e) => { if (e.key === "Enter") responderOfrecerCantidad(e.target.value); }}
+              id="inp-ofrecer-cantidad"
+              style={{ border: "1px solid " + C.cyan, borderRadius: 6, width: 90 }} className="px-2 py-1 text-sm outline-none" />
+            <button onClick={() => responderOfrecerCantidad(document.getElementById("inp-ofrecer-cantidad").value)} style={btn(C.cyanD, C.white)} className="px-3 py-1 text-xs font-semibold in-hover">Guardar conteo</button>
+            <button onClick={() => setOfrecerCantidad(null)} style={btn(C.white, C.muted)} className="px-3 py-1 text-xs in-hover">Ahora no</button>
+          </span>
+        </div>
+      )}
+
       {/* PREGUNTA DE RETOMAR. Nunca se reanuda solo: retomar gasta dinero, así
           que se ofrece y se espera. Se dice exactamente qué se salta y por qué,
           para que "retomar" no suene a "empezar otra vez". */}
@@ -1690,6 +1852,7 @@ export default function App({ onSalir }) {
                     apuntan a las filas de ANTES, y aplicarlos tras editar
                     excluiría filas equivocadas. */}
                 <textarea value={lote.texto} onChange={(e) => setLote((p) => ({ ...p, texto: e.target.value, revision: null }))}
+                  onBlur={() => guardarBorradorLote(wsId, lote.texto, lote.filas)}
                   rows={4} placeholder={'Pega aquí tu lista, por ejemplo:\nTuberia Novafort S8 tramos 6 m PVC PAVCO (4" a 20")\nválvula de llenado universal plus Grival\nun foco de 9W luz cálida'}
                   style={{ border: "1px solid " + C.line, borderRadius: 8, resize: "vertical", background: C.white, fontFamily: F.sans }}
                   className="w-full px-3 py-2 text-xs outline-none" />
@@ -2274,10 +2437,33 @@ export default function App({ onSalir }) {
                                           $ {Math.round(precios[p.id].precioFinal).toLocaleString("es-CO")}
                                         </span>
                                       )}
+                                      {/* Stock: sin-dato ≠ confirmado en cero. */}
+                                      {(() => {
+                                        const est = Inventario.estadoStock(p.cantidad, Inventario.umbralDe(cfgPrecio, p.categoria, p));
+                                        if (est === "sin-dato") return <span style={{ color: C.muted, fontStyle: "italic" }} title="Nunca se registró el inventario de este producto">sin conteo</span>;
+                                        if (est === "sin-stock") return <span style={{ color: C.red, fontFamily: F.mono, fontWeight: 600 }}>0 · sin existencias</span>;
+                                        if (est === "bajo") return <span style={{ color: C.amber, fontFamily: F.mono, fontWeight: 600 }} title="Stock bajo">{p.cantidad} · stock bajo</span>;
+                                        return <span style={{ color: C.muted, fontFamily: F.mono }}>{p.cantidad} en stock</span>;
+                                      })()}
                                     </div>
                                   </div>
                                   </div>
                                   <div className="flex items-center gap-1 shrink-0">
+                                    {/* Inventario: +/- atómico y "fijar" (sobrescritura, con
+                                        confirmación ligera). Sin conteo aún -> "contar". */}
+                                    {delId !== p.id && (
+                                      <span className="flex items-center gap-0.5 mr-1" style={{ borderRight: "1px solid " + C.line, paddingRight: 6 }}>
+                                        {Inventario.tieneDato(p.cantidad) ? (
+                                          <>
+                                            <button onClick={() => ajustarStock(p.id, -1)} title="Vender una (−1)" style={{ background: C.paper, border: "1px solid " + C.line, borderRadius: 6, color: C.navy, cursor: "pointer", width: 22, height: 22 }} className="in-hover">−</button>
+                                            <button onClick={() => ajustarStock(p.id, +1)} title="Reponer una (+1)" style={{ background: C.paper, border: "1px solid " + C.line, borderRadius: 6, color: C.navy, cursor: "pointer", width: 22, height: 22 }} className="in-hover">+</button>
+                                            <button onClick={() => setConfFijar({ id: p.id, nombre: p.nombre, actual: Number(p.cantidad), valor: String(p.cantidad) })} title="Fijar cantidad exacta" style={{ background: C.paper, border: "1px solid " + C.line, borderRadius: 6, color: C.muted, cursor: "pointer" }} className="px-1 in-hover text-xs">fijar</button>
+                                          </>
+                                        ) : (
+                                          <button onClick={() => setConfFijar({ id: p.id, nombre: p.nombre, actual: null, valor: "" })} title="Registrar el inventario de este producto" style={{ background: C.cyanbg, border: "1px solid " + C.cyan, borderRadius: 6, color: C.cyanD, cursor: "pointer" }} className="px-1.5 py-0.5 in-hover text-xs">contar</button>
+                                        )}
+                                      </span>
+                                    )}
                                     {puede(planDe(empresaIdDe(ws)).plan, "calculadora") && delId !== p.id && (
                                       <button onClick={() => calcularPrecioDe(p)} title={precios[p.id] ? "Recalcular precio" : "Calcular precio"}
                                         style={{ background: C.cyanbg, border: "1px solid " + C.cyan, borderRadius: 6, color: C.cyanD, cursor: "pointer" }} className="p-1 in-hover"><Hash size={13} /></button>
@@ -2399,7 +2585,64 @@ export default function App({ onSalir }) {
                       <AlertTriangle size={13} className="mt-0.5 shrink-0" />
                       <span><b>Dato confidencial.</b> Hoy es visible para <b>cualquiera que tenga la contraseña del negocio</b>, porque el acceso es una contraseña de equipo y todavía no existe el rol de administrador contra el cual restringirlo. Se limitará cuando ese rol exista (pendiente 5 del login).</span>
                     </div>
+                    {/* Fase 6: "Inventario promedio" de GASTOS, pre-llenado con el
+                        VALOR ACTUAL (Σ stock×costo efectivo del catálogo, MISMO
+                        costoEfectivo que el resto). Etiquetado "valor actual", no
+                        "promedio": es una foto, no un promedio en el tiempo. Es
+                        sugerencia editable; NO pisa lo que el usuario teclee. */}
+                    {(() => {
+                      const agg = Inventario.valorInventarioTotal(catalogo, precios);
+                      return (
+                        <label className="block text-xs mt-3"><span style={{ color: C.muted }}>Inventario · valor actual (para GMROI) — <i>foto del momento, no promedio</i></span>
+                          <input defaultValue={g.inventarioValor !== undefined ? g.inventarioValor : (agg.total || "")}
+                            placeholder={agg.total ? String(Math.round(agg.total)) : "0"} style={inp} className="w-full px-2 py-1 mt-0.5 text-xs outline-none"
+                            onBlur={(e) => { const p = Precio.parsearMonto(e.target.value); if (p.ok) guardarCfgPrecio({ ...cfgPrecio, general: { ...g, inventarioValor: p.vacio ? undefined : p.valor } }); else setAviso({ tipo: "err", texto: p.motivo }); }} />
+                          <span style={{ color: C.muted }} className="text-[10px]">Sugerencia calculada: $ {Math.round(agg.total).toLocaleString("es-CO")} ({agg.contados} producto(s) con conteo y costo).</span>
+                        </label>
+                      );
+                    })()}
                   </div>
+
+                  {/* Fase 6: tabla de PARÁMETROS por categoría (completa la 4a, que
+                      guardaba estos datos sin darles editor) + la columna nueva
+                      stockMinimo (default 5 en el lector, editable aquí). */}
+                  {(() => {
+                    const cats = [...new Set(catalogo.map((p) => (p.categoria || "").trim()).filter(Boolean))].sort();
+                    if (!cats.length) return null;
+                    const catCfg = cfgPrecio.categorias || {};
+                    const guardarCat = (cat, campo, valor) => guardarCfgPrecio({ ...cfgPrecio, categorias: { ...catCfg, [cat.toUpperCase()]: { ...(catCfg[cat.toUpperCase()] || {}), [campo]: valor } } });
+                    return (
+                      <div className="mt-4">
+                        <Lbl>Parámetros por categoría</Lbl>
+                        <div style={{ border: "1px solid " + C.line, borderRadius: 8, maxHeight: "34vh" }} className="overflow-auto mt-1">
+                          <table className="w-full text-[11px]" style={{ borderCollapse: "collapse" }}>
+                            <thead><tr style={{ background: C.zebra, color: C.muted }}>
+                              {["Categoría", "Margen", "Rotación", "Merma", "Perec.", "Stock mín."].map((h) => <th key={h} className="px-2 py-1 text-left font-medium">{h}</th>)}
+                            </tr></thead>
+                            <tbody>
+                              {cats.map((cat) => { const c = catCfg[cat.toUpperCase()] || {}; const cel = { border: "1px solid " + C.line, borderRadius: 4, width: 54 };
+                                return (
+                                  <tr key={cat} style={{ borderTop: "1px solid " + C.line }}>
+                                    <td className="px-2 py-1" style={{ color: C.navy }}>{cat}</td>
+                                    <td className="px-1 py-1"><input defaultValue={c.margenObjetivo !== undefined ? c.margenObjetivo : ""} placeholder="30%" style={cel} className="px-1 outline-none"
+                                      onBlur={(e) => { const p = Precio.parsearPorcentaje(e.target.value); if (p.ok) guardarCat(cat, "margenObjetivo", p.vacio ? undefined : p.valor); }} /></td>
+                                    <td className="px-1 py-1"><input defaultValue={c.rotacion !== undefined ? c.rotacion : ""} placeholder="12" style={cel} className="px-1 outline-none"
+                                      onBlur={(e) => { const p = Precio.parsearMonto(e.target.value); if (p.ok) guardarCat(cat, "rotacion", p.vacio ? undefined : p.valor); }} /></td>
+                                    <td className="px-1 py-1"><input defaultValue={c.merma !== undefined ? c.merma : ""} placeholder="0%" style={cel} className="px-1 outline-none"
+                                      onBlur={(e) => { const p = Precio.parsearPorcentaje(e.target.value); if (p.ok) guardarCat(cat, "merma", p.vacio ? undefined : p.valor); }} /></td>
+                                    <td className="px-2 py-1 text-center"><input type="checkbox" defaultChecked={!!c.perecedera} onChange={(e) => guardarCat(cat, "perecedera", e.target.checked || undefined)} /></td>
+                                    <td className="px-1 py-1"><input defaultValue={c.stockMinimo !== undefined ? c.stockMinimo : ""} placeholder="5" style={cel} className="px-1 outline-none"
+                                      onBlur={(e) => { const v = e.target.value.trim(); if (v === "") guardarCat(cat, "stockMinimo", undefined); else if (Number.isFinite(Number(v))) guardarCat(cat, "stockMinimo", Math.max(0, Math.trunc(Number(v)))); }} /></td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                        <span style={{ color: C.muted }} className="text-[10px]">Stock mínimo vacío = default 5. El margen/rotación/merma alimentan la calculadora; se pueden dejar vacíos.</span>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
             </div>
@@ -2414,6 +2657,22 @@ export default function App({ onSalir }) {
                     <div className="text-xs font-bold" style={{ fontFamily: F.mono }}>{r.decision}</div>
                     <div className="text-xs mt-1">{r.motivo}</div>
                   </div>
+                  {/* Fase 6: nota "sin existencias" SOLO con 0 confirmado (nunca
+                      con sin-dato). Se mira el producto que se está cotizando. */}
+                  {(() => {
+                    const prodCalc = ofrecerPrecio && catalogo.find((p) => p.id === ofrecerPrecio.id);
+                    const valorInv = prodCalc ? Inventario.valorInventarioProducto(prodCalc.cantidad, r.costo && r.costo.costoEfectivo) : null;
+                    return (
+                      <>
+                        {prodCalc && Inventario.tieneDato(prodCalc.cantidad) && Number(prodCalc.cantidad) === 0 && (
+                          <div style={{ background: C.redbg, color: C.red, border: "1px solid " + C.red, borderRadius: 8 }} className="px-3 py-1.5 text-xs mb-3 flex items-center gap-1"><AlertTriangle size={13} />Sin existencias: este producto está en 0. El precio queda listo para cuando repongas.</div>
+                        )}
+                        {valorInv !== null && (
+                          <div style={{ color: C.muted }} className="text-xs mb-2 text-center">Valor en inventario: <b style={{ color: C.navy }}>$ {Math.round(valorInv).toLocaleString("es-CO")}</b> ({prodCalc.cantidad} × costo efectivo)</div>
+                        )}
+                      </>
+                    );
+                  })()}
                   <div className="text-center mb-3">
                     <div style={{ color: C.muted }} className="text-xs">Precio de venta</div>
                     <div style={{ color: C.navy, fontFamily: F.mono }} className="text-3xl font-bold">{money(r.precioFinal)}</div>
@@ -2587,6 +2846,35 @@ export default function App({ onSalir }) {
       <footer style={{ color: C.muted }} className="text-center text-xs py-4">
         <span style={{ fontFamily: F.mono }}>SISTEMA INEDIT</span> · Base de reglas + validador determinístico · Aprendizaje independiente por negocio · Auditoría de calidad · Importación de listas con IA
       </footer>
+
+      {/* FIJAR CANTIDAD — confirmación LIGERA (sobrescritura, no ajuste): más
+          que el +/-, menos que la fuerte de la papelera. Muestra "de N a M". */}
+      {confFijar && (
+        <div onClick={() => setConfFijar(null)} style={{ position: "fixed", inset: 0, background: "rgba(15,23,42,0.55)", zIndex: 50 }} className="flex items-center justify-center p-4 in-fade">
+          <div onClick={(e) => e.stopPropagation()} style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 14, maxWidth: 420, width: "100%" }} className="p-4">
+            <div style={{ color: C.navy }} className="font-semibold text-sm mb-1 flex items-center gap-2"><Package size={15} style={{ color: C.cyanD }} />Fijar inventario · {confFijar.nombre}</div>
+            <p style={{ color: C.muted }} className="text-xs mb-2">{confFijar.actual === null ? "Este producto no tiene conteo registrado." : "Sobrescribe el conteo actual (" + confFijar.actual + "), no lo ajusta."}</p>
+            <div className="flex items-center gap-2 flex-wrap">
+              <input type="number" min="0" autoFocus value={confFijar.valor}
+                onChange={(e) => setConfFijar((c) => ({ ...c, valor: e.target.value }))}
+                style={{ border: "1px solid " + C.line, borderRadius: 8, width: 110 }} className="px-3 py-1.5 text-sm outline-none" />
+              {(() => {
+                const m = Math.max(0, Math.trunc(Number(confFijar.valor)));
+                const valido = confFijar.valor !== "" && Number.isFinite(Number(confFijar.valor)) && Number(confFijar.valor) >= 0;
+                return (
+                  <>
+                    <button disabled={!valido} onClick={async () => { const id = confFijar.id, nombre = confFijar.nombre; setConfFijar(null); const r = await fijarCantidad(id, m); if (r) setAviso({ tipo: "ok", texto: "Inventario de " + nombre + ": " + (confFijar.actual === null ? "" : confFijar.actual + " → ") + r.nuevo + "." }); }}
+                      style={{ ...btn(valido ? C.navy : C.line, C.white), cursor: valido ? "pointer" : "not-allowed" }} className="px-3 py-1.5 text-xs font-semibold in-hover disabled:opacity-60">
+                      {confFijar.actual === null ? "Registrar " + (valido ? m : "") : "Fijar" + (valido ? " a " + m : "")}
+                    </button>
+                    <button onClick={() => setConfFijar(null)} style={{ background: "none", border: "1px solid " + C.line, borderRadius: 8, color: C.muted, cursor: "pointer" }} className="px-3 py-1.5 text-xs">Cancelar</button>
+                  </>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* VER FICHA COMPLETA (botón "Ver" de la papelera). Overlay, sin pestaña. */}
       {verProd && (

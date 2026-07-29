@@ -177,4 +177,32 @@ Rangos = un producto (guion en nombre, barra en referencia) · modelo tras la ma
 
 ---
 
+## 18. Fase 6 — inventario
+
+- **Cantidad por producto, con incremento/decremento ATÓMICO.** El +/- y el "fijar" no reescriben el JSON del producto (lectura-modificación-escritura, que dos ventas simultáneas se pisarían): van por un endpoint que hace la aritmética en **una sola sentencia** de Postgres, con `GREATEST(0, …)` para no bajar de cero. Cliente refresca con el valor que devuelve el servidor, no con una copia local.
+- **BUG REAL hallado en mi propio SQL — el que la fase existía para evitar.** La primera versión de `ajustarInventario`/`fijarInventario` usaba un CTE con `SELECT` **sin `FOR UPDATE`**. En READ COMMITTED eso lee el valor del snapshot al inicio del statement: **dos decrementos simultáneos leen el mismo valor viejo y uno se pierde** (lost-update). Corregido añadiendo `FOR UPDATE` al CTE: el segundo statement espera el lock del primero y **relee** el valor ya actualizado, encadenando la aritmética.
+  - **Medido contra Postgres real** (motor 18.4; la semántica de `FOR UPDATE`/READ COMMITTED es propiedad del motor, idéntica a la instancia de Railway): dos decrementos simultáneos `-3` y `-4` sobre 10 → **3** (ninguno perdido); 20 decrementos `-1` en paralelo sobre 100 → **80** (0 perdidos); clamp a 0 correcto; `fijar` aplica el mismo `GREATEST`.
+  - **Control negativo** en el mismo motor: sin `FOR UPDATE`, **6 de 8** corridas pierden un update (final ≠ 3); con `FOR UPDATE`, **8 de 8** correctas. Prueba de que el `FOR UPDATE` es **necesario y suficiente**.
+- **"Sin dato" ≠ "confirmado en cero".** `undefined` (nunca se contó) se distingue de `0` (contado, agotado). El badge lo refleja: *sin conteo* (gris) vs *0 · sin existencias* (rojo) vs *N · stock bajo* (ámbar) vs *N en stock*.
+- **Umbral de stock en dos capas:** override por producto → parámetro de categoría → default 5. Editable en la tabla de parámetros por categoría (que además completa la 4a: margen/rotación/merma/perecedera ya se guardaban sin editor).
+- **Conexión con la calculadora:** "valor actual del inventario" (Σ stock × costo efectivo, **mismo** `costoEfectivo` que el resto) como sugerencia editable en GASTOS — etiquetado "valor actual", no "promedio": es una foto. Nota "sin existencias" en la ficha de precio **solo con 0 confirmado**.
+- **Sexta batería committeada** `test_inventario.js` (23 pruebas) en `npm test`.
+
+## 19. Fase 6.5 — correcciones de importación (robustez del lote)
+
+> Motivadas por un ejercicio real: 367 productos subidos a la versión vieja → procesó 80, guardó 5, ~280 **desaparecieron**. Auditamos el código de PR #2 contra ese fallo y corregimos en cinco frentes.
+
+- **La fuga del excedente (la más grave).** `procesarLote` hacía `lineas.slice(0, LIM)`: lo que pasaba del tope del plan se **evaporaba** con solo un aviso pasajero. Ahora el tope es **POR TANDA**, no un recorte: la lista **completa** entra al estado persistido, `correrLote` procesa hasta `LIM` por corrida (`Lote.proximaTanda`, helper puro y probado con 650 líneas) y el resto queda **retomable** con la maquinaria existente. Nada se descarta. Con 600+ y tope 300, las líneas 301+ se retoman, no se pierden.
+- **La lista cruda sobrevive a una recarga.** Antes `lote.filas`/`lote.texto` vivían solo en memoria de React. Ahora se persisten en `lote:{ws}:borrador` (al cargar Excel y al salir del textarea) y se cargan por negocio en `cargarNegocio`. Aislado como `guardarProgreso`.
+- **"Mismo nombre, precio distinto" NO es un duplicado a fusionar.** Es un producto sin profundizar (le falta la cédula/material/marca). El pre-vuelo lo detectaba solo por nombre y lo **excluía en silencio**. Ahora, si el precio difiere, se marca `faltaDiferenciador` (aviso, **nunca** se excluye) y se conservan ambos. Lee la columna **`PRECIO_VENTA`** (precio de venta, **jamás** mapeado a costo ni a la calculadora); compara solo dígitos, así "16.800" == "16800". Ejemplo real: `BUJE 2"x1"1/2` a $2.000 y a $16.800 son dos productos. *(La parte de comportamiento del asistente —preguntar el diferenciador— toca `RULE_BASE`, congelado, y espera el ajuste de IN-05-07 en el Sistema Maestro.)*
+- **Limpiar la lista tras procesar**, coordinado con lo anterior: cuando el proceso toma posesión de la lista (pasa a `estado`), se limpia el borrador y la lista en pantalla — no invita a reprocesar y gastar tokens. El excedente no se pierde: vive en `estado`, retomable.
+- **Plegado de acentos + regex endurecido.** `conocimientoNegocio`/`agrupar` deduplican familias/categorías **sin acentos** (misma clave que el pre-vuelo), para que "ILUMINACIÓN" e "ILUMINACION" no se le presenten a la IA como dos. El regex de diacríticos de `prevuelo.js` pasó de caracteres combinantes **literales** (fragilidad latente: se rompen en silencio si se corrompe la codificación) a un rango construido con `String.fromCharCode(0x300..0x36f)` — fuente 100% ASCII, robusto a movimientos de archivo.
+- **`PRECIO_VENTA` importado tal cual** como precio del producto (marcado "IMPORTADO"); si no viene, el producto se importa **sin precio** (no se inventa). La calculadora vinculada (Fase 4) es la prueba real en el uso diario.
+- **Séptima batería committeada** `test_importacion.js` (26 pruebas: los dos casos dorados de `faltaDiferenciador` + `proximaTanda` con volumen real de 650) en `npm test`.
+
+### Deuda durable de la Fase 6.5
+- **Limbo del pendiente abandonado.** `resolverPendiente` quita la pregunta de la cola visible **antes** de guardar: si el usuario abandona el chat, desaparece de la vista sin haberse guardado. **No es pérdida de dato** (sigue en `estado.pendientes` persistido y reaparece al retomar el lote), pero es una inconsistencia de UI. El arreglo limpio (quitar de la cola solo tras confirmar el guardado) toca el flujo delicado de `confirmar()` con su aislamiento cuidado; se **difiere** para no ensuciar esta fase corta. Anotado aquí y en `ESTADO_SESION.md`.
+
+---
+
 *Gobernanza (Parte XVI): al integrar estos cambios al estándar (fase de partes que sigue), se documentan como normas o apéndice con fecha. El asistente queda congelado en V1 con este lote aplicado, hasta previo aviso.*

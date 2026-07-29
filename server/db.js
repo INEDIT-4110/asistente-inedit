@@ -278,6 +278,52 @@ async function liberar(clave, duenio) {
   return { liberado: rows.length > 0 };
 }
 
+/* ============================================================================
+   INVENTARIO — ajuste ATÓMICO del stock (Fase 6).
+   ----------------------------------------------------------------------------
+   El stock cambia por incremento/decremento, NO reescribiendo el producto
+   entero: dos ventas simultáneas se pisarían (mismo bug que `fusionar` resolvió
+   para el aprendizaje). Todo cabe en UNA sentencia sobre SOLO el campo
+   `cantidad` — el resto del producto queda intacto, nadie se cuela entre leer y
+   escribir.
+
+   GREATEST(0, …) en AMBAS operaciones: ni ajustar ni fijar pueden dejar una
+   cantidad negativa. `RETURNING anterior/nuevo` deja al cliente avisar "solo
+   quedaban N" cuando un decremento choca contra el 0.
+   ============================================================================ */
+/* ⚠ El `FOR UPDATE` NO es decorativo. Un CTE con `SELECT` normal usa el valor
+   del snapshot al inicio del statement, y en READ COMMITTED dos decrementos
+   simultáneos leerían ambos el MISMO valor viejo -> uno se pierde (el bug de
+   lost-update que esto existe para evitar). Con `FOR UPDATE`, el segundo espera
+   el lock del primero y, al soltarse, RELEE el valor ya actualizado, así que la
+   aritmética se encadena y ninguna venta se pierde. Probado con dos decrementos
+   en Promise.all contra Postgres real. */
+async function ajustarInventario(clave, delta) {
+  const { rows } = await consultar(
+    `WITH prev AS (SELECT COALESCE((v->>'cantidad')::int, 0) AS q FROM kv WHERE k = $1 FOR UPDATE)
+     UPDATE kv
+        SET v = jsonb_set(v, '{cantidad}', to_jsonb(GREATEST(0, prev.q + $2::int))), updated_at = now()
+       FROM prev
+      WHERE kv.k = $1
+     RETURNING prev.q AS anterior, (kv.v->>'cantidad')::int AS nuevo`,
+    [clave, delta | 0]
+  );
+  return rows.length ? { ok: true, anterior: rows[0].anterior, nuevo: rows[0].nuevo } : { ok: false };
+}
+
+async function fijarInventario(clave, valor) {
+  const { rows } = await consultar(
+    `WITH prev AS (SELECT COALESCE((v->>'cantidad')::int, 0) AS q FROM kv WHERE k = $1 FOR UPDATE)
+     UPDATE kv
+        SET v = jsonb_set(v, '{cantidad}', to_jsonb(GREATEST(0, $2::int))), updated_at = now()
+       FROM prev
+      WHERE kv.k = $1
+     RETURNING prev.q AS anterior, (kv.v->>'cantidad')::int AS nuevo`,
+    [clave, valor | 0]
+  );
+  return rows.length ? { ok: true, anterior: rows[0].anterior, nuevo: rows[0].nuevo } : { ok: false };
+}
+
 /* Registro de consumo (solo-añadir). Nunca lanza: si falla, se pierde una
    medición, no la llamada del usuario. */
 async function registrarUso(u) {
@@ -327,4 +373,4 @@ async function contarUsoHoy(empresa) {
   return rows.length ? rows[0].n : 0;
 }
 
-module.exports = { pool, ensureDB, consultar, esTransitorio, fusionar, registrarUso, contarUsoHoy, ZONA, reclamar, renovar, liberar };
+module.exports = { pool, ensureDB, consultar, esTransitorio, fusionar, registrarUso, contarUsoHoy, ZONA, reclamar, renovar, liberar, ajustarInventario, fijarInventario };

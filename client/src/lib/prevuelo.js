@@ -15,10 +15,17 @@
    Se quitan tildes (Tubería == Tuberia, la gente escribe de las dos formas),
    se colapsan espacios y se sube a mayúsculas.
 --------------------------------------------------------------------------- */
+/* Diacríticos combinantes U+0300–U+036F. Se construye el rango con
+   String.fromCharCode y NO con caracteres combinantes literales: así el
+   plegado de acentos sobrevive intacto a cualquier cambio de codificación o
+   movimiento de archivo (era una fragilidad latente: si esos bytes literales
+   se corrompían, el plegado se rompía EN SILENCIO). Fuente 100% ASCII. */
+export const RE_DIACRITICOS = new RegExp("[" + String.fromCharCode(0x300) + "-" + String.fromCharCode(0x36f) + "]", "g");
+
 export function claveComparacion(texto) {
   return String(texto || "")
     .normalize("NFD")
-    .replace(/[̀-ͯ]/g, "")
+    .replace(RE_DIACRITICOS, "")
     .replace(/\s+/g, " ")
     .trim()
     .toUpperCase();
@@ -59,11 +66,25 @@ export const TIPOS = {
   larga:          { accion: "avisar",  titulo: "Descripción de más de " + MAX_DESCRIPCION + " caracteres" },
   ambigua:        { accion: "avisar",  titulo: "Términos ambiguos" },
   clasificacion:  { accion: "avisar",  titulo: "Clasificación que el estándar no admite" },
+  /* NUNCA excluir: mismo nombre + precio distinto NO es un duplicado a fusionar,
+     es un producto sin profundizar (le falta la cédula/material/marca que lo
+     diferencia). Se conserva y se avisa; fusionarlo a la ligera perdería un
+     producto real (BUJE 2"x1"1/2 a $2.000 y a $16.800 son DOS productos). */
+  faltaDiferenciador: { accion: "avisar", titulo: "Mismo nombre, precio distinto — falta el dato que los diferencia" },
 };
 
 function palabraSuelta(texto, termino) {
   const t = claveComparacion(termino);
   return claveComparacion(texto).split(/[^A-ZÑ0-9]+/).includes(t);
+}
+
+/* Señal de precio de una fila, SOLO para comparar igualdad — nunca se interpreta
+   su significado, así da igual que la columna sea venta o costo. Se prefiere
+   PRECIO_VENTA (Fase 6.5); si no hay, el costo. Se comparan solo los dígitos,
+   de modo que "16.800" y "16800" cuentan como el mismo precio. */
+function precioDigitos(fila) {
+  const raw = (fila && (fila.precioVenta || (fila.precio && fila.precio.costoSinIva))) || "";
+  return String(raw).replace(/\D/g, "");
 }
 
 /* ---------------------------------------------------------------------------
@@ -73,16 +94,25 @@ function palabraSuelta(texto, termino) {
      ejemplos : descripciones de ejemplo de la plantilla (una sola fuente,
                 compartida con el generador de la plantilla)
 --------------------------------------------------------------------------- */
-export function revisar(filas, { catalogo = [], ejemplos = [] } = {}) {
+export function revisar(filas, { catalogo = [], ejemplos = [], precios = {} } = {}) {
   const lista = Array.isArray(filas) ? filas : [];
   const hallazgos = [];
   const porFila = lista.map(() => []);
 
   const anotar = (i, tipo, detalle) => { hallazgos.push({ i, tipo, detalle }); porFila[i].push(tipo); };
 
-  const enCatalogo = new Set(catalogo.map((p) => claveComparacion(p.nombre)).filter(Boolean));
+  /* Catálogo: clave de nombre -> dígitos de su precio guardado, para poder
+     separar "ya existe igual" (excluible) de "existe con precio distinto"
+     (falta diferenciador, se conserva). */
+  const enCatalogo = new Map();
+  for (const p of catalogo) {
+    const k = claveComparacion(p.nombre);
+    if (!k || enCatalogo.has(k)) continue;
+    const reg = precios && precios[p.id];
+    enCatalogo.set(k, reg && reg.precioFinal != null ? String(reg.precioFinal).replace(/\D/g, "") : "");
+  }
   const deEjemplo = new Set(ejemplos.map(claveComparacion).filter(Boolean));
-  const vistas = new Map(); // clave -> primer índice donde apareció
+  const vistas = new Map(); // clave -> { i: primer índice, precio: dígitos }
 
   lista.forEach((fila, i) => {
     const desc = String((fila && fila.descripcion) || "");
@@ -92,10 +122,26 @@ export function revisar(filas, { catalogo = [], ejemplos = [] } = {}) {
 
     if (deEjemplo.has(clave)) anotar(i, "ejemplo", "Viene de los ejemplos de la plantilla.");
 
-    if (vistas.has(clave)) anotar(i, "duplicada", "Repetida (ya está en la línea " + (vistas.get(clave) + 1) + ").");
-    else vistas.set(clave, i);
+    const precioAqui = precioDigitos(fila);
+    if (vistas.has(clave)) {
+      const prev = vistas.get(clave);
+      if (precioAqui && prev.precio && precioAqui !== prev.precio) {
+        anotar(i, "faltaDiferenciador", "Mismo nombre que la línea " + (prev.i + 1) + " pero PRECIO DISTINTO: casi seguro son productos distintos a los que les falta el dato que los diferencia (cédula, material, marca). No se fusionan; se conservan ambos y conviene precisarlos.");
+      } else {
+        anotar(i, "duplicada", "Repetida (ya está en la línea " + (prev.i + 1) + ").");
+      }
+    } else {
+      vistas.set(clave, { i, precio: precioAqui });
+    }
 
-    if (enCatalogo.has(clave)) anotar(i, "yaEnCatalogo", "Ya existe un producto con este nombre en el catálogo.");
+    if (enCatalogo.has(clave)) {
+      const precioCat = enCatalogo.get(clave);
+      if (precioAqui && precioCat && precioAqui !== precioCat) {
+        anotar(i, "faltaDiferenciador", "Ya hay un producto con este nombre en el catálogo pero con PRECIO DISTINTO: probablemente es otro producto al que le falta el dato diferenciador. No se fusiona; revísalo antes de crearlo.");
+      } else {
+        anotar(i, "yaEnCatalogo", "Ya existe un producto con este nombre en el catálogo.");
+      }
+    }
 
     if (desc.length > MAX_DESCRIPCION) {
       anotar(i, "larga", desc.length + " caracteres (máximo " + MAX_DESCRIPCION + "). Resúmela: gasta de más y se procesa peor.");

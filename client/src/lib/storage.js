@@ -107,6 +107,19 @@ export const reserva = {
   liberar: (key, duenio) => pedirReserva("liberar", { key, duenio }),
 };
 
+/* Inventario ATÓMICO: el servidor ajusta o fija SOLO el campo `cantidad` en una
+   sentencia (ver server/db.js), clampando a 0. Devuelve { anterior, nuevo } para
+   refrescar con la verdad del servidor, no con una copia local que pudo quedar
+   vieja si otra pestaña también vendió. */
+export const inventario = {
+  ajustar: (key, delta) => pedir("/api/kv/inventario", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key, delta }),
+  }),
+  fijar: (key, set) => pedir("/api/kv/inventario", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key, set }),
+  }),
+};
+
 /* Consumo de IA de hoy para una empresa -> { ok, plan, techo, usadas, restantes }
    o { ok:false, motivo } si el servidor no pudo medirlo.
 
