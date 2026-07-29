@@ -1106,12 +1106,19 @@ export default function App({ onSalir }) {
     const rest = new Set(restaurados);
     setPapelera(papelera.filter((p) => !rest.has(p.id)));
     setSelPap((prev) => { const n = new Set(prev); for (const id of restaurados) n.delete(id); return n; });
-    let txt = restaurados.length + " restaurado(s).";
+    /* COPY: eco de la acción y sin «(s)» — se dice el nombre cuando es uno solo,
+       y el número cuando son varios. El «restaurado(s)» obligaba a leer un
+       paréntesis para entender qué pasó. */
+    const nomRest = cand.filter((p) => restaurados.includes(p.id)).map((p) => p.nombre).filter(Boolean);
+    let txt = restaurados.length === 0 ? "No se restauró nada."
+      : restaurados.length === 1 ? "Restaurado al catálogo: " + (nomRest[0] || "el producto") + "."
+      : "Restaurados al catálogo: " + restaurados.length + " productos.";
     /* Cita la norma de VERIFICACIÓN exacta (IN-11-08, Parte XI), no solo la
        parte del principio. El mensaje del validador congelado dice "Parte V";
        este es MÍO, así que usa el código preciso. */
-    if (choques.length) txt += " " + choques.length + " no se pudo(ieron) restaurar: su referencia ya existe en el catálogo (unicidad, IN-11-08) — p. ej. «" + choques[0].nombre + "». Edítala antes de restaurar.";
-    if (fallidos.length) txt += " " + fallidos.length + " fallaron por conexión.";
+    if (choques.length) txt += " " + (choques.length === 1 ? "Uno no se pudo restaurar" : choques.length + " no se pudieron restaurar")
+      + ": su referencia ya existe en el catálogo (unicidad, IN-11-08) — «" + choques[0].nombre + "». Edita la referencia y vuelve a intentarlo.";
+    if (fallidos.length) txt += " " + fallidos.length + (fallidos.length === 1 ? " falló" : " fallaron") + " por conexión: reintenta en unos segundos.";
     setAviso({ tipo: (choques.length || fallidos.length) ? "err" : "ok", texto: txt });
   }
 
