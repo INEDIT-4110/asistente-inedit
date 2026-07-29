@@ -1,10 +1,15 @@
 const express = require("express");
 const { registrarUso } = require("../db");
+const { elegirModelo } = require("../modelos");
 const { estadoTecho } = require("../techo");
 
 const router = express.Router();
 
-const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
+/* La URL es fija en producción. Se permite sobrescribirla SOLO por variable de
+   entorno para poder probar el enrutado (qué modelo sale con cada perfil, qué
+   queda registrado en uso_ia) sin gastar tokens reales. Si la variable no está
+   —el caso normal, incluido Railway— apunta a Anthropic y nada cambia. */
+const ANTHROPIC_URL = process.env.ANTHROPIC_URL || "https://api.anthropic.com/v1/messages";
 const ANTHROPIC_VERSION = "2023-06-01";
 const MAX_TOKENS = 2000;
 
@@ -67,7 +72,7 @@ router.post("/", async (req, res) => {
     return res.status(500).json({ error: { message: "Falta ANTHROPIC_API_KEY en el servidor." } });
   }
 
-  const { systemStatic, systemDynamic, messages, mode, escalar, negocio, empresa } = req.body || {};
+  const { systemStatic, systemDynamic, messages, mode, escalar, perfil, negocio, empresa } = req.body || {};
   if (!Array.isArray(messages)) {
     return res.status(400).json({ error: { message: "Faltan los mensajes." } });
   }
@@ -99,10 +104,13 @@ router.post("/", async (req, res) => {
      pequeño sobrepaso que esto permite: es una guarda de costo, no un control
      de acceso. Que nadie lo "arregle" a 500 sin entender esta frase. */
 
-  const esLote = mode === "lote";
-  const modelo = esLote
-    ? (process.env.ANTHROPIC_MODEL_LOTE || "claude-haiku-4-5")
-    : (process.env.ANTHROPIC_MODEL || "claude-sonnet-5");
+  /* MODO DE TRABAJO (Fase 7B): el `perfil` que eligió la persona decide modelo y
+     esfuerzo en lo INTERACTIVO; el lote sigue en el modelo barato pase lo que
+     pase (ver server/modelos.js). La decisión es pura y está probada aparte:
+     un selector que no cambiara el modelo sería peor que no tenerlo. */
+  const eleccion = elegirModelo({ mode, perfil, escalar, env: process.env });
+  const esLote = eleccion.esLote;
+  const modelo = eleccion.modelo;
 
   const system = [];
   if (systemStatic) {
@@ -114,9 +122,9 @@ router.post("/", async (req, res) => {
 
   const cuerpo = { model: modelo, max_tokens: MAX_TOKENS, system, messages };
 
-  // Escalado: normal = bajo; si el cliente pide 'escalar' (no pudo validar la
-  // respuesta anterior), se sube UN escalón antes de rendirse.
-  const nivel = escalar ? "medium" : "low";
+  // El esfuerzo sale de la MISMA decisión que el modelo (perfil + escalado),
+  // para que no puedan divergir: antes eran dos ternarios independientes.
+  const nivel = eleccion.esfuerzo;
   if (soportaEsfuerzo(modelo)) cuerpo.output_config = { effort: nivel };
   if (soportaApagarPensamiento(modelo)) cuerpo.thinking = { type: "disabled" };
 

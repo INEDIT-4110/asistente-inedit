@@ -205,4 +205,42 @@ Rangos = un producto (guion en nombre, barra en referencia) · modelo tras la ma
 
 ---
 
+## 20. Fase 7 — identidad e interfaz
+
+### 7·A — identidad propia (no un pulido de la anterior)
+
+- **Colores REALES de la marca:** negro `#000000`, blanco `#FFFFFF`, cian `#07C7E7`. Fuera el navy `#1B2A4A` y el papel cálido; una guarda falla si reaparecen.
+- **Tokens de diseño, no colores sueltos.** El objeto `C` pasa a apuntar a variables CSS (`:root` + `:root[data-tema="bodega"]`), así los ~500 usos existentes de `C.x` se volvieron conscientes del tema sin tocarlos uno a uno.
+- **Contraste MEDIDO (WCAG 2.1), nunca estimado.** El cian sobre blanco da **2.03:1** y no sirve como texto: se separan sus dos papeles — **superficie** (cian de fondo + texto negro, **10.33:1**) y **texto sobre claro** (`#077E92`, **4.76:1**). El ámbar de texto se oscureció a **`#9E6600` (4.82:1)** porque `#C07A00` daba 3.49. Dos fondos de badge que no pasaban se corrigieron midiendo (4.43→4.60 y 4.33→4.55).
+- **La REFERENCIA como elemento firma.** Componente `<Referencia>`: monoespaciada, segmentos separables, la **medida final** (el dato que decide) destacada en cian, y **copiado de un toque** — su destino real es pegarse en el ERP y en WhatsApp.
+- **Modo bodega (oscuro) real**, recordado y respetando `prefers-color-scheme`. En bodega mal iluminada el blanco total deslumbra: es una condición de trabajo, no un gusto.
+- **Móvil como MODO DE USO**, no ancho reducido: filas → **tarjetas**, **+/- de 44px** usables con una mano, teclado numérico en cantidad, **sin scroll horizontal**.
+- **Lenguaje de estados unificado** (ámbar=revisar, rojo=bloqueo, verde=confirmado) y **copy con eco de acción**: "Enviar a la papelera" → "**Enviado** a la papelera: *nombre*" con **DESHACER** al lado. Vacíos que invitan a actuar. Se quitó el `restaurado(s)`.
+- **Ayuda contextual descartable** (`<Consejo>`) en el momento de decidir; nunca un tour.
+
+**Tres bugs encontrados al re-skinear** (solo aparecen pensando, no con find-and-replace):
+1. **`C.cyanbg` se usaba 9 veces sin estar definida** → fondos `undefined` en silencio, arrastrado de fases anteriores.
+2. **Componentes auxiliares con hex de la paleta vieja hardcodeados** → no habrían cambiado de tema nunca.
+3. **`C.white`/`C.navy` tenían doble papel** (superficie vs texto): un reemplazo ciego habría dejado la barra de marca con texto casi invisible en modo bodega. Se separaron en constantes de marca (`marca`, `sobreMarca`, `sobreCian`, `sobreSenal`).
+
+### 7·B — plan, modo de trabajo, consumo y arranque en frío
+
+- **Modo de trabajo en lenguaje de negocio:** Económico / Equilibrado / Máxima precisión. La traducción a modelo y esfuerzo vive en **`server/modelos.js`** (puro y probado); nadie ve nombres de modelos porque a quien atiende un mostrador no le dicen nada.
+- **El selector cambia el modelo DE VERDAD — verificado, no supuesto.** Con un Anthropic simulado y Postgres real: `económico → claude-haiku-4-5`; `equilibrado → claude-sonnet-5 + effort low`; `máxima → claude-sonnet-5 + effort medium`; y **`lote` ignora el perfil** (siempre Haiku), para que nadie multiplique la factura de 600 líneas sin enterarse. Las cuatro filas quedaron en `uso_ia` con el modelo correspondiente.
+- **Consumo honesto:** contador de **sesión** (cliente) + **cuota del día** (servidor). Con la base dormida muestra **"consumo no verificable ahora"**, **nunca un 0** — mismo principio que "sin dato ≠ confirmado en cero" del inventario. Verificado tumbando Postgres: el endpoint devuelve `{ok:false, motivo:"no_verificable"}` y la interfaz lo dice con palabras.
+- **Arranque en frío:** la base de Railway duerme. Antes eso dejaba un catálogo vacío sin explicación (se lee como "perdí mis datos", siendo falso). Ahora se explica qué pasa, se dice que **los productos están a salvo**, se **reintenta solo** con espera creciente y, agotados los intentos, queda un botón de reintento. **Hueco encontrado probando:** al recuperarse, el consumo se quedaba pegado en "no verificable" — corregido refrescándolo cuando el arranque pasa a listo.
+- **Panel de plan** (solo lectura): qué incluye el plan actual y qué desbloquearía el siguiente (`loQueDesbloquea`/`siguientePlan`), con sus límites reales.
+- **Buscar desde cualquier pantalla** con `/` o `Ctrl/⌘-K`: nombre, referencia, marca, categoría y **código de barras**.
+- **Guardado instantáneo con confirmación visible** (`<PulsoGuardado>`): sin botón "Guardar"; el fallo sí es ruidoso.
+- **Contador de caracteres** en la descripción, con el mismo `MAX_DESCRIPCION` del pre-vuelo (una sola fuente).
+
+### Diferido con razón: escáner de código de barras con la cámara
+**No se construye.** `BarcodeDetector` **no existe en Safari ni en ningún navegador de iOS** (todos usan WebKit), así que fallaría en silencio en iPhone — justo donde se usaría, en bodega. La alternativa sería un **decodificador WASM** (zxing/zbar): dependencia nueva + permisos de cámara, que no vale la pena introducir justo antes de congelar para la auditoría y el despliegue. **La necesidad real ya está cubierta hoy**: el buscador global busca por código de barras, así que un **lector Bluetooth** (que se comporta como un teclado) funciona sin construir nada. Se retoma si aparece la necesidad de escanear con la cámara del teléfono.
+
+### Baterías nuevas
+- **`test_identidad.js` (25):** guarda de **tokens fantasma** (compara `C.x` usado contra definido) + **recálculo del contraste** desde los valores reales del `<style>`. Probada **inyectando fallos a propósito**: detecta el token inexistente (salida ≠ 0) y el contraste roto (1.64:1).
+- **`test_modelos.js` (20):** que el perfil cambie modelo/esfuerzo, que el **lote ignore el perfil**, fallo cerrado al perfil intermedio ante valores manipulados, y que el escalado suba un escalón sin puja infinita.
+
+---
+
 *Gobernanza (Parte XVI): al integrar estos cambios al estándar (fase de partes que sigue), se documentan como normas o apéndice con fecha. El asistente queda congelado en V1 con este lote aplicado, hasta previo aviso.*

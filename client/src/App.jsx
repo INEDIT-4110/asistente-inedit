@@ -18,7 +18,7 @@ import * as Inventario from "./lib/inventario.js";
    una fórmula la corrija en las tres. */
 import * as Calc from "@calculadora";
 import { llamadaAPI } from "./lib/asistente.js";
-import { PLANES, PLAN_POR_DEFECTO, PREFIJO_PLANES, clavePlan, normalizarPlan, slugEmpresa, puede, limite } from "./lib/planes.js";
+import { PLANES, PLAN_POR_DEFECTO, PREFIJO_PLANES, clavePlan, normalizarPlan, slugEmpresa, puede, limite, siguientePlan } from "./lib/planes.js";
 import * as Plantillas from "./lib/plantillas.js";
 import { revisar, indicesAExcluir, tiposExcluiblesPorDefecto, TIPOS, claveComparacion, MAX_DESCRIPCION as MAX_DESC } from "./lib/prevuelo.js";
 
@@ -89,6 +89,15 @@ const C = {
 const F = {
   sans: "'IBM Plex Sans', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
   mono: "'IBM Plex Mono', ui-monospace, 'Consolas', 'SFMono-Regular', monospace",
+};
+
+/* MODO DE TRABAJO — explicado en lenguaje de NEGOCIO. El servidor traduce cada
+   perfil a modelo + esfuerzo (server/modelos.js); aquí nadie ve nombres de
+   modelos porque a quien atiende un mostrador no le dicen nada. */
+const PERFIL_AYUDA = {
+  economico: "Económico: más barato y rápido. Va bien con productos simples y bien descritos.",
+  equilibrado: "Equilibrado: el punto medio recomendado. Buena calidad a un costo razonable.",
+  maxima: "Máxima precisión: para productos ambiguos o difíciles de clasificar. Cuesta más por producto.",
 };
 
 /* `empresaId` es el identificador ESTABLE de la empresa (ver lib/planes.js).
@@ -308,7 +317,7 @@ function conocimientoNegocio(catalogo, ap) {
   if (ejemplos.length) k += "\n- Últimos productos como guía de estilo: " + ejemplos.join(" | ");
   return k;
 }
-async function llamarAsistente(historial, ws, catalogo, aprendizaje, modoLote) {
+async function llamarAsistente(historial, ws, catalogo, aprendizaje, modoLote, perfil) {
   // Parte ESTÁTICA del system (las reglas) -> punto de caché en el proxy.
   const systemStatic = RULE_BASE;
   // Parte DINÁMICA (negocio + conocimiento + modo): cambia por llamada; va tras el caché.
@@ -317,7 +326,7 @@ async function llamarAsistente(historial, ws, catalogo, aprendizaje, modoLote) {
     conocimientoNegocio(catalogo, aprendizaje);
   if (modoLote) systemDynamic += "\n\nMODO LOTE ACTIVO: estás procesando una lista. Construye el producto con los datos dados; minimiza preguntas: usa estado 'pregunta' SOLO si es imposible construir sin ese dato (ambigüedad real). Las dudas menores van en 'propuestas'.";
   const mode = modoLote ? "lote" : "interactivo";
-  const texto1 = await llamadaAPI(systemStatic, systemDynamic, historial, mode, { negocio: ws.id, empresa: empresaIdDe(ws) });
+  const texto1 = await llamadaAPI(systemStatic, systemDynamic, historial, mode, { negocio: ws.id, empresa: empresaIdDe(ws), perfil });
   let parsed = extraerJSON(texto1);
 
   /* ESCALADO (ítems 4-5): de normal se pide esfuerzo BAJO, que es barato. Si la
@@ -330,7 +339,7 @@ async function llamarAsistente(historial, ws, catalogo, aprendizaje, modoLote) {
       : "Tu última respuesta no fue un JSON válido. Responde ÚNICAMENTE el objeto JSON según el contrato de SALIDA, sin ningún texto adicional.";
     const reintento = [...historial, { role: "assistant", content: texto1 || "(vacío)" },
       { role: "user", content: queja }];
-    const texto2 = await llamadaAPI(systemStatic, systemDynamic, reintento, mode, { negocio: ws.id, empresa: empresaIdDe(ws), escalar: true });
+    const texto2 = await llamadaAPI(systemStatic, systemDynamic, reintento, mode, { negocio: ws.id, empresa: empresaIdDe(ws), perfil, escalar: true });
     const parsed2 = extraerJSON(texto2);
     // Nos quedamos con el segundo solo si mejora; si no, con lo que hubiera.
     if (respuestaSuficiente(parsed2) || !parsed) parsed = parsed2 || parsed;
@@ -486,6 +495,22 @@ export default function App({ onSalir }) {
     } catch (e) {}
     return "mostrador";
   });
+  /* MODO DE TRABAJO (Fase 7B). Gobierna SOLO lo interactivo; el lote va siempre
+     al modelo barato (ver server/modelos.js). Se recuerda por navegador. */
+  const [perfil, setPerfil] = useState(() => {
+    try {
+      const g = localStorage.getItem("inedit:perfil");
+      if (g === "economico" || g === "equilibrado" || g === "maxima") return g;
+    } catch (e) {}
+    return "equilibrado";
+  });
+  const [panelPlan, setPanelPlan] = useState(false);   // panel de usuario: plan y qué desbloquea
+  const [buscarAbierto, setBuscarAbierto] = useState(false);
+  const [buscarGlobal, setBuscarGlobal] = useState("");
+  const [guardadoOk, setGuardadoOk] = useState(0);     // pulso de "Guardado ✓" del auto-guardado
+  const [uso, setUso] = useState(null);                // { ok, usadas, techo, restantes } | { ok:false }
+  const [usados, setUsados] = useState(0);             // productos creados en ESTA sesión
+  const [arranque, setArranque] = useState({ estado: "cargando", intentos: 0 }); // arranque en frío
   const scrollRef = useRef(null);
   const fileRef = useRef(null);
   const fileLoteRef = useRef(null);
@@ -506,8 +531,28 @@ export default function App({ onSalir }) {
     try { document.documentElement.setAttribute("data-tema", tema); } catch (e) {}
     try { localStorage.setItem("inedit:tema", tema); } catch (e) {}
   }, [tema]);
+  useEffect(() => { try { localStorage.setItem("inedit:perfil", perfil); } catch (e) {} }, [perfil]);
+  /* BUSCAR DESDE CUALQUIER PANTALLA. Con 600+ productos es lo más usado del día:
+     no debería costar dos clics llegar. «/» es el atajo que ya esperan quienes
+     usan herramientas de texto; Ctrl/⌘-K el de quienes vienen de apps modernas.
+     No se secuestra la tecla mientras se escribe en un campo. */
+  useEffect(() => {
+    const onTecla = (e) => {
+      const t = e.target;
+      const escribiendo = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+      if ((e.key === "k" || e.key === "K") && (e.ctrlKey || e.metaKey)) { e.preventDefault(); setBuscarAbierto(true); return; }
+      if (e.key === "/" && !escribiendo) { e.preventDefault(); setBuscarAbierto(true); return; }
+      if (e.key === "Escape") setBuscarAbierto(false);
+    };
+    window.addEventListener("keydown", onTecla);
+    return () => window.removeEventListener("keydown", onTecla);
+  }, []);
   useEffect(() => { cargarWorkspaces(); cargarPlanes(); }, []);
-  useEffect(() => { cargarNegocio(wsId); }, [wsId]);
+  useEffect(() => { cargarNegocio(wsId); refrescarUso(); }, [wsId]);
+  /* Al RECUPERARSE del arranque en frío hay que volver a preguntar el consumo:
+     si no, el indicador se queda pegado en "no verificable" aunque la base ya
+     respondió — la interfaz diría que algo sigue roto cuando ya funciona. */
+  useEffect(() => { if (arranque.estado === "listo") refrescarUso(); }, [arranque.estado]);
   useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [chat, loading]);
   useEffect(() => { if (vista === "negocios") cargarCounts(); }, [vista, workspaces]);
 
@@ -528,11 +573,24 @@ export default function App({ onSalir }) {
           const migrado = faltan ? arr.map((w) => (w.empresaId ? w : { ...w, empresaId: slugEmpresa(w.owner) })) : arr;
           setWorkspaces(migrado);
           if (faltan) { try { await storage.set("config:workspaces", JSON.stringify(migrado)); } catch (e) {} }
+          setArranque({ estado: "listo", intentos: 0 });
           return;
         }
       }
       await storage.set("config:workspaces", JSON.stringify(DEFAULT_WS));
-    } catch (e) {}
+      setArranque({ estado: "listo", intentos: 0 });
+    } catch (e) {
+      /* ARRANQUE EN FRÍO (Fase 7B). En Railway la base DUERME: la primera
+         petición tras un rato falla con 503 «la base está despertando». Antes
+         eso dejaba un catálogo vacío sin explicación, que se lee como "se
+         perdieron mis datos" — el peor mensaje posible siendo falso.
+         Ahora se dice qué pasa y se REINTENTA solo, con espera creciente. */
+      setArranque((a) => {
+        const intentos = a.intentos + 1;
+        if (intentos <= 5) setTimeout(() => cargarWorkspaces(), Math.min(8000, 800 * Math.pow(2, intentos - 1)));
+        return { estado: intentos <= 5 ? "despertando" : "caido", intentos };
+      });
+    }
   }
 
   /* Planes de TODAS las empresas en UNA petición, reutilizando la lectura
@@ -641,6 +699,16 @@ export default function App({ onSalir }) {
       setLote((prev) => ({ ...prev, texto: (borr && borr.texto) || "", filas: (borr && Array.isArray(borr.filas)) ? borr.filas : [], revision: null }));
     } catch (e) { setLote((prev) => ({ ...prev, texto: "", filas: [], revision: null })); }
   }
+  /* CONSUMO DEL DÍA (Fase 7B). Mismo principio que el inventario: "sin dato"
+     NO es "cero". Si la base está despertando, `usoDeHoy` devuelve ok:false y
+     aquí se guarda TAL CUAL — la interfaz dirá "no verificable ahora", nunca un
+     0 engañoso ni un número estimado. Un contador que miente es peor que uno
+     que falta: con el 0 la persona cree que no ha gastado nada. */
+  async function refrescarUso() {
+    try { setUso(await usoDeHoy(empresaIdDe(ws))); }
+    catch (e) { setUso({ ok: false, motivo: "no_verificable" }); }
+  }
+
   /* UNA petición con los conteos de todos los negocios, en vez de una por
      negocio trayendo todas sus claves solo para medir su longitud. */
   async function cargarCounts() {
@@ -814,7 +882,7 @@ export default function App({ onSalir }) {
     }
 
     try {
-      const resp = await llamarAsistente(hist, ws, catalogo, aprendizaje, false);
+      const resp = await llamarAsistente(hist, ws, catalogo, aprendizaje, false, perfil);
       if (!resp) {
         setChat([...cu, { from: "asistente", text: "No logré estructurar bien esa parte. ¿Me repites o precisas el dato? (La conversación sigue aquí, no se perdió nada.)", opciones: [] }]);
         setLoading(false); return;
@@ -918,10 +986,18 @@ export default function App({ onSalir }) {
     setVista("calculadora");
   }
 
+  /* GUARDADO INSTANTÁNEO (Fase 7B): no hay botón "Guardar" — se guarda al salir
+     del campo y se CONFIRMA de forma visible pero discreta ("Guardado ✓" que se
+     desvanece). Sin la confirmación, el auto-guardado deja la duda de si quedó;
+     con un banner grande, interrumpe. El fallo sí es ruidoso: eso hay que verlo. */
   async function guardarCfgPrecio(nueva) {
     setCfgPrecio(nueva);
-    try { await storage.set(Precio.claveConfigPrecio(wsId), JSON.stringify(nueva)); setAviso({ tipo: "ok", texto: "Parámetros de precio guardados para " + ws.submarca + "." }); }
-    catch (e) { setAviso({ tipo: "err", texto: "No se pudieron guardar los parámetros (la base no respondió). Siguen valiendo en esta sesión; reintenta en unos segundos." }); }
+    try {
+      await storage.set(Precio.claveConfigPrecio(wsId), JSON.stringify(nueva));
+      setGuardadoOk((n) => n + 1);
+    } catch (e) {
+      setAviso({ tipo: "err", texto: "No se pudieron guardar los parámetros: la base no respondió. Siguen valiendo en esta sesión; vuelve a tocar el campo en unos segundos para reintentar." });
+    }
   }
 
   /* Las dos operaciones que la pieza compartida necesita del mundo exterior.
@@ -956,6 +1032,10 @@ export default function App({ onSalir }) {
     });
     if (!r.guardado) { setAviso({ tipo: "err", texto: r.motivo }); return; }
     setCatalogo([r.item, ...catalogo]);
+    /* Consumo: el contador de SESION sube con cada producto creado aqui, y la
+       cuota del dia se vuelve a preguntar al servidor (no se estima restando). */
+    setUsados((n) => n + 1);
+    refrescarUso();
     /* Vía 2: se ofrece calcular el precio SOLO tras un guardado exitoso — no se
        ofrece ponerle precio a algo que no se guardó — y solo si el plan incluye
        la calculadora. El ofrecimiento no escribe nada por su cuenta. */
@@ -1810,6 +1890,8 @@ export default function App({ onSalir }) {
           --sombra:none;
         }
         html, body { background: var(--fondo); color: var(--texto); }
+        /* Etiqueta para lectores de pantalla sin ocupar espacio visual. */
+        .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
         @keyframes ineditDot { 0%,80%,100%{opacity:.25;transform:translateY(0)} 40%{opacity:1;transform:translateY(-3px)} }
         @keyframes ineditIn { from{opacity:0;transform:translateY(4px)} to{opacity:1;transform:none} }
         .in-fade { animation: ineditIn .25s ease both; }
@@ -1880,13 +1962,75 @@ export default function App({ onSalir }) {
               className="px-3 py-1 text-sm font-semibold flex items-center gap-1 ml-1 in-hover"><LogOut size={15} /><span className="hidden sm:inline">Salir</span></button>
           </div>
         </div>
-        <div className="text-xs mt-2 flex items-center gap-4 flex-wrap" style={{ color: "rgba(255,255,255,0.75)" }}>
+        <div className="text-xs mt-2 flex items-center gap-x-4 gap-y-2 flex-wrap" style={{ color: "rgba(255,255,255,0.78)" }}>
           <span style={{ fontFamily: F.mono }}>{ws.owner} → {ws.submarca}</span>
+
+          {/* MODO DE TRABAJO — en lenguaje de negocio, no de modelos. Nadie en un
+              mostrador sabe qué es "effort medium"; sí sabe qué es "cuesta más". */}
+          <span className="flex items-center gap-1.5">
+            <Gauge size={12} style={{ color: C.cyan }} />
+            <label htmlFor="sel-perfil" className="sr-only">Modo de trabajo</label>
+            <select id="sel-perfil" value={perfil} onChange={(e) => setPerfil(e.target.value)}
+              title={PERFIL_AYUDA[perfil]}
+              style={{ background: "rgba(255,255,255,0.10)", color: C.sobreMarca, border: "1px solid rgba(255,255,255,0.30)", borderRadius: 8, fontFamily: F.sans, minHeight: 32 }}
+              className="px-1.5 py-0.5 text-xs font-semibold outline-none">
+              <option value="economico" style={{ color: "#000" }}>Económico</option>
+              <option value="equilibrado" style={{ color: "#000" }}>Equilibrado</option>
+              <option value="maxima" style={{ color: "#000" }}>Máxima precisión</option>
+            </select>
+          </span>
+
+          {/* CONSUMO. Dos datos distintos y honestos: lo de ESTA sesión (que el
+              navegador sí sabe) y la cuota del día (que solo sabe el servidor).
+              Si el servidor no pudo medir, se dice — nunca un 0 que se lea como
+              "no has gastado nada". Mismo principio que sin-dato ≠ cero. */}
+          <span className="flex items-center gap-1" title={uso && uso.ok ? "Productos procesados hoy por esta empresa, contra el techo de su plan" : "El servidor no pudo medir el consumo en este momento"}>
+            <Layers size={12} style={{ color: C.cyan }} />
+            <span style={{ fontFamily: F.mono }}>Sesión: {usados}</span>
+            <span className="opacity-60">·</span>
+            {uso && uso.ok
+              ? <span style={{ fontFamily: F.mono }}>Hoy: {uso.usadas}/{uso.techo}</span>
+              : <span style={{ color: C.cyan }}>consumo no verificable ahora</span>}
+          </span>
+
+          {/* PLAN — qué tengo y qué desbloquearía el siguiente. */}
+          <button onClick={() => setPanelPlan(true)}
+            style={{ background: "rgba(255,255,255,0.10)", color: C.sobreMarca, border: "1px solid rgba(255,255,255,0.30)", borderRadius: 999, cursor: "pointer", fontFamily: F.sans, minHeight: 32 }}
+            className="px-2.5 py-0.5 text-xs font-semibold flex items-center gap-1 in-hover">
+            <ShieldCheck size={12} style={{ color: C.cyan }} />Plan {PLANES[planDe(empresaIdDe(ws)).plan].nombre}
+          </button>
+
           <span className="flex items-center gap-1"><Brain size={12} style={{ color: C.cyan }} />
-            {nAprend > 0 ? "Aprendizaje del negocio: " + nAprend + " elementos" : "Este negocio aún está aprendiendo"}</span>
-          <span className="flex items-center gap-1"><ShieldCheck size={12} style={{ color: C.cyan }} />Validador determinístico activo</span>
+            {nAprend > 0 ? "Aprendizaje: " + nAprend + " elementos" : "Este negocio aún está aprendiendo"}</span>
         </div>
       </header>
+
+      {/* GUARDADO INSTANTÁNEO — confirmación discreta y efímera, flotante para
+          no empujar el contenido mientras se sigue editando. */}
+      <PulsoGuardado pulso={guardadoOk} />
+
+      {/* ARRANQUE EN FRÍO — la base de Railway duerme. Se explica qué pasa (no
+          "error"), se dice que se reintenta solo, y NUNCA se muestra un catálogo
+          vacío que la persona lea como "perdí mis productos". */}
+      {arranque.estado === "despertando" && (
+        <div role="status" aria-live="polite" style={{ background: C.cyanSoft, color: C.cyanD, borderBottom: "1px solid " + C.cyan }}
+          className="px-5 py-2 text-sm in-fade flex items-center gap-2 flex-wrap">
+          <span className="flex gap-1" aria-hidden="true">
+            {[0, 1, 2].map((d) => <span key={d} style={{ width: 5, height: 5, borderRadius: 999, background: C.cyanD, display: "inline-block", animation: "ineditDot 1s infinite", animationDelay: (d * 0.18) + "s" }} />)}
+          </span>
+          <span>Estamos despertando el sistema. La base de datos se duerme cuando nadie la usa y tarda unos segundos en volver — <b>tus productos están a salvo</b>. Reintentando solo…</span>
+        </div>
+      )}
+      {arranque.estado === "caido" && (
+        <div role="alert" style={{ background: C.redbg, color: C.red, borderBottom: "1px solid " + C.red }}
+          className="px-5 py-2 text-sm in-fade flex items-center gap-2 flex-wrap">
+          <AlertTriangle size={15} />
+          <span>No pudimos conectar con la base de datos tras varios intentos. <b>No se perdió nada</b>: tus productos siguen guardados. Espera un momento y vuelve a cargar la página.</span>
+          <button onClick={() => { setArranque({ estado: "cargando", intentos: 0 }); cargarWorkspaces(); }}
+            style={{ background: "transparent", border: "1px solid currentColor", borderRadius: 8, color: "inherit", cursor: "pointer", fontFamily: F.sans, minHeight: 36 }}
+            className="px-3 py-1 text-xs font-semibold in-hover ml-auto">Reintentar ahora</button>
+        </div>
+      )}
 
       {/* AVISO — lenguaje de estados: verde = confirmado, rojo = bloqueo,
           ámbar = revisar. Siempre lo mismo en toda la app. Si la acción es
@@ -3034,6 +3178,101 @@ export default function App({ onSalir }) {
         <span style={{ fontFamily: F.mono }}>SISTEMA INEDIT</span> · Base de reglas + validador determinístico · Aprendizaje independiente por negocio · Auditoría de calidad · Importación de listas con IA
       </footer>
 
+      {/* BUSCAR DESDE CUALQUIER PANTALLA («/» o Ctrl/⌘-K).
+          Busca por nombre, referencia, marca, categoría Y CÓDIGO DE BARRAS: con
+          un lector Bluetooth (que teclea como un teclado) esto ya resuelve el
+          escaneo en bodega, sin escáner de cámara. */}
+      {buscarAbierto && (
+        <div onClick={() => setBuscarAbierto(false)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.62)", zIndex: 60 }} className="flex items-start justify-center p-4 pt-[10vh] in-fade">
+          <div onClick={(e) => e.stopPropagation()} style={{ background: C.sup, border: "1px solid " + C.line, borderRadius: 14, maxWidth: 560, width: "100%", maxHeight: "70vh" }} className="overflow-hidden flex flex-col">
+            <div style={{ borderBottom: "1px solid " + C.line }} className="px-3 py-2 flex items-center gap-2">
+              <Search size={16} style={{ color: C.cyanD }} className="shrink-0" />
+              <input autoFocus value={buscarGlobal} onChange={(e) => setBuscarGlobal(e.target.value)}
+                placeholder="Busca por nombre, referencia o código de barras…"
+                aria-label="Buscar en el catálogo"
+                style={{ background: "transparent", border: "none", color: C.text, fontFamily: F.sans, minHeight: 40 }}
+                className="flex-1 text-sm outline-none" />
+              <kbd style={{ color: C.muted, border: "1px solid " + C.line, borderRadius: 5, fontFamily: F.mono }} className="text-[10px] px-1.5 py-0.5 hidden sm:inline">esc</kbd>
+            </div>
+            <div className="overflow-y-auto">
+              {(() => {
+                const q = buscarGlobal.trim();
+                if (!q) return <div style={{ color: C.muted }} className="px-4 py-6 text-xs text-center">Escribe para buscar en los {catalogo.length} productos de {ws.submarca}.</div>;
+                const res = filtrarCatalogo(catalogo, q).slice(0, 40);
+                if (!res.length) return (
+                  <div className="px-4 py-6 text-center">
+                    <p style={{ color: C.text }} className="text-sm font-medium">Nada coincide con “{q}”</p>
+                    <p style={{ color: C.muted }} className="text-xs mt-1">Prueba con menos palabras, o con la referencia.</p>
+                  </div>
+                );
+                return res.map((p) => (
+                  <button key={p.id} onClick={() => { setBuscarAbierto(false); setBusqueda(q); setVista("catalogo"); }}
+                    style={{ background: "transparent", border: "none", borderTop: "1px solid " + C.line, cursor: "pointer", width: "100%", textAlign: "left" }}
+                    className="px-3 py-2 in-row">
+                    <div style={{ color: C.text }} className="text-sm font-medium truncate">{p.nombre}</div>
+                    <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                      <Referencia referencia={p.referencia} tam="sm" copiar={false} />
+                      <span style={{ color: C.muted }} className="text-[11px]">{p.categoria}</span>
+                      {Inventario.tieneDato(p.cantidad) && <span style={{ color: C.muted, fontFamily: F.mono }} className="text-[11px]">{p.cantidad} u</span>}
+                    </div>
+                  </button>
+                ));
+              })()}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PANEL DE USUARIO — el plan y qué desbloquea el siguiente.
+          Solo LECTURA: cambiar de plan es administración, no un botón aquí. */}
+      {panelPlan && (() => {
+        const claveP = planDe(empresaIdDe(ws)).plan;
+        const p = PLANES[claveP];
+        const sig = siguientePlan(claveP);
+        return (
+          <div onClick={() => setPanelPlan(false)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.62)", zIndex: 50 }} className="flex items-center justify-center p-4 in-fade">
+            <div onClick={(e) => e.stopPropagation()} style={{ background: C.sup, border: "1px solid " + C.line, borderRadius: 14, maxWidth: 460, width: "100%", maxHeight: "85vh" }} className="overflow-y-auto">
+              <div style={{ borderBottom: "1px solid " + C.line }} className="px-4 py-2 flex items-center justify-between">
+                <span style={{ color: C.text }} className="font-semibold text-sm flex items-center gap-2"><ShieldCheck size={15} style={{ color: C.cyanD }} />Tu plan</span>
+                <button onClick={() => setPanelPlan(false)} aria-label="Cerrar" style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", minWidth: 36, minHeight: 36 }}><X size={16} /></button>
+              </div>
+              <div className="px-4 py-3">
+                <div style={{ color: C.text, fontFamily: F.mono }} className="text-xl font-bold">{p.nombre}</div>
+                <p style={{ color: C.muted }} className="text-xs mt-0.5">{p.resumen}</p>
+                <p style={{ color: C.muted }} className="text-[11px] mt-1">Empresa: <b style={{ color: C.text }}>{nombreEmpresa(empresaIdDe(ws))}</b> · hasta <b style={{ color: C.text, fontFamily: F.mono }}>{limite(claveP, "lote_max")}</b> líneas por tanda y <b style={{ color: C.text, fontFamily: F.mono }}>{limite(claveP, "techo_diario")}</b> productos al día.</p>
+
+                <div className="mt-3">
+                  <Lbl>Incluye</Lbl>
+                  <ul className="space-y-1">
+                    {p.incluye.map((t, i) => (
+                      <li key={i} style={{ color: C.text }} className="text-xs flex items-start gap-1.5">
+                        <Check size={13} style={{ color: C.green }} className="mt-0.5 shrink-0" />{t}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                {sig ? (
+                  <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 10 }} className="mt-3 p-3">
+                    <div style={{ color: C.cyanD }} className="text-xs font-semibold mb-1">Con el plan {PLANES[sig].nombre} se desbloquea</div>
+                    <ul className="space-y-1">
+                      {PLANES[sig].incluye.filter((t) => !p.incluye.includes(t)).map((t, i) => (
+                        <li key={i} style={{ color: C.text }} className="text-xs flex items-start gap-1.5">
+                          <Plus size={13} style={{ color: C.cyanD }} className="mt-0.5 shrink-0" />{t}
+                        </li>
+                      ))}
+                    </ul>
+                    <p style={{ color: C.muted }} className="text-[11px] mt-2">Para cambiar de plan, habla con quien administra la cuenta de {nombreEmpresa(empresaIdDe(ws))}.</p>
+                  </div>
+                ) : (
+                  <p style={{ color: C.muted }} className="text-xs mt-3">Es el plan más completo: no hay nada por desbloquear.</p>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* FIJAR CANTIDAD — confirmación LIGERA (sobrescritura, no ajuste): más
           que el +/-, menos que la fuerte de la papelera. Muestra "de N a M". */}
       {confFijar && (
@@ -3178,6 +3417,26 @@ function Referencia({ referencia, tam = "md", copiar = true }) {
 }
 /* Nombre viejo conservado: los sitios que ya lo usaban siguen funcionando. */
 function RefChips({ referencia }) { return <Referencia referencia={referencia} tam="lg" />; }
+
+/* Confirmación del guardado instantáneo: aparece, se lee y se va sola. No hay
+   botón "Guardar" que pulsar, así que esto es lo único que dice "quedó". */
+function PulsoGuardado({ pulso }) {
+  const [visible, setVisible] = React.useState(false);
+  React.useEffect(() => {
+    if (!pulso) return;
+    setVisible(true);
+    const t = setTimeout(() => setVisible(false), 1800);
+    return () => clearTimeout(t);
+  }, [pulso]);
+  if (!visible) return null;
+  return (
+    <div role="status" aria-live="polite" style={{ position: "fixed", right: 16, bottom: 16, zIndex: 60,
+      background: C.greenbg, color: C.green, border: "1px solid " + C.green, borderRadius: 999 }}
+      className="px-3 py-1.5 text-xs font-semibold flex items-center gap-1.5 in-fade">
+      <Check size={13} />Guardado
+    </div>
+  );
+}
 
 /* ============================================================================
    AYUDA CONTEXTUAL — no un manual, ni un tour de bienvenida.

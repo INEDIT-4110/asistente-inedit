@@ -14,7 +14,7 @@
    Devuelve el mismo contrato que la antigua llamadaAPI: el texto concatenado de
    los bloques de tipo "text" de la respuesta de Anthropic. */
 export async function llamadaAPI(systemStatic, systemDynamic, messages, mode, opciones) {
-  const { escalar = false, negocio = "", empresa = "" } = opciones || {};
+  const { escalar = false, negocio = "", empresa = "", perfil = "" } = opciones || {};
   const res = await fetch("/api/asistente", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -24,7 +24,10 @@ export async function llamadaAPI(systemStatic, systemDynamic, messages, mode, op
     // 'negocio' registra el consumo por punto de venta; 'empresa' es contra
     // quién se cobra el techo diario (el servidor lee el PLAN de la base, no
     // de aquí: lo único que se afirma desde el cliente es la identidad).
-    body: JSON.stringify({ systemStatic, systemDynamic, messages, mode, escalar, negocio, empresa }),
+    // 'perfil' es el MODO DE TRABAJO elegido por la persona (económico /
+    // equilibrado / máxima precisión). Solo manda en lo interactivo: el
+    // servidor ignora el perfil cuando mode === "lote" (ver server/modelos.js).
+    body: JSON.stringify({ systemStatic, systemDynamic, messages, mode, escalar, perfil, negocio, empresa }),
   });
   const data = await res.json();
   if (data && data.error) {
