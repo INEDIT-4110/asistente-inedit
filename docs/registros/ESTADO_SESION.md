@@ -2,8 +2,8 @@
 
 > Lo lee una sesión nueva para saber dónde quedó todo. Lo mantiene al día el comando `/mantenimiento-proyecto`. Es la verdad del momento, no un recuerdo.
 
-**Última actualización:** 2026-07-27
-**Último commit:** `454a204` — Fase 6 (inventario) + Fase 6.5 (correcciones de importación)
+**Última actualización:** 2026-07-29
+**Último commit:** `0fb5fca` — Fase 7B (plan, modo de trabajo, consumo, arranque en frío)
 
 ## Dónde estamos
 
@@ -23,11 +23,12 @@
 | 5 papelera y selección múltiple | ✅ cerrada |
 | **6 inventario** | ✅ **cerrada** (cantidad atómica con `FOR UPDATE`, umbral en dos capas, valor de inventario) |
 | **6.5 correcciones de importación** | ✅ **cerrada** (tope por tanda retomable, borrador persistente, faltaDiferenciador, plegado de acentos) |
-| 7 interfaz | ⏳ **siguiente** (no entrar en Plan hasta terminar el examen del Excel real) |
+| **7·A identidad** | ✅ **cerrada** (tokens negro/blanco/cian, referencia como firma, modo bodega, móvil, contraste medido) |
+| **7·B interfaz** | ✅ **cerrada** (plan, modo de trabajo, consumo honesto, arranque en frío, buscar global) |
 
 ## Lo que falta — ORDEN CONFIRMADO (nada se aloja en Railway antes de estos cuatro pasos)
 
-1. **Fase 7 — interfaz** (última de la tanda). Elementos acordados: identidad navy/cian + IBM Plex; panel de usuario con el plan y qué desbloquea; selector de modo de trabajo en **lenguaje de negocio** (Económico / Equilibrado / Máxima precisión); indicador de consumo de sesión; contador de caracteres en la descripción; "Guardar" instantáneo; mensaje claro en el **arranque en frío**.
+1. ~~Fase 7 — interfaz~~ ✅ **LA TANDA DE SIETE FASES ESTÁ COMPLETA.**
 2. **Examen del Excel real de Ferretería (600+ productos, creciendo) en un negocio de PRUEBA** — no el real (48% bajo categorías "cajón" de triage; no contaminar el aprendizaje). **Etapa 1 — solo pre-vuelo, SIN tokens:** detectar los 9 duplicados, **conservar** los 5 con precio distinto (`faltaDiferenciador`), separar *sin precio* (102) de *sin marca* (368/372). `PRECIO_VENTA` = venta, **NUNCA** costo. Categoría/familia **dadas por el dueño** se respetan tal cual. **Etapa 2 — import real** solo si la 1 sale limpia.
 3. **Auditoría exhaustiva (Ultracode)** sobre el conjunto completo del PR #2.
 4. **Fusión a `main` + despliegue** (el push a `main` dispara el deploy).
@@ -39,9 +40,10 @@
 - `docs/registros/Pendientes_Login_Empresa_Fase2.md` — 5 pendientes atados al login por empresa.
 - `docs/registros/Deuda_Catalogo_Electricos.md` — 11 cruces de clasificación + 1 categoría delgada, para corregir producto por producto.
 - **Limbo del pendiente abandonado (Fase 6.5):** `resolverPendiente` quita la pregunta de la cola visible antes de guardar; si se abandona el chat, desaparece de la vista sin guardarse. **No es pérdida de dato** (sigue en `estado.pendientes`, reaparece al retomar), pero es inconsistencia de UI. Arreglo limpio difiere: toca el flujo delicado de `confirmar()`.
+- **Escáner de código de barras con la cámara (Fase 7B) — DIFERIDO con razón:** `BarcodeDetector` **no existe en Safari ni en ningún navegador de iOS** (todos usan WebKit), así que fallaría en silencio justo en el iPhone de bodega. La alternativa sería un **decodificador WASM** (zxing/zbar): dependencia nueva + permisos de cámara, que no vale la pena introducir antes de congelar para Ultracode y el despliegue. **La necesidad real ya está cubierta:** el buscador global (`/` o Ctrl-K) busca por código de barras, así que un **lector Bluetooth** —que se comporta como un teclado— resuelve el escaneo hoy sin construir nada. Se retoma solo si aparece la necesidad concreta de escanear con la cámara del teléfono.
 
 ## Herramientas del proyecto
 
-- **Baterías (`npm test`) — siete:** validador 36 · paridad 36 · calculadora 32 · clasificación 24 · papelera 18 · inventario 23 · importación 26. Cada módulo `lib/` nuevo estrena la suya.
+- **Baterías (`npm test`) — nueve:** validador 36 · paridad 36 · calculadora 32 · clasificación 24 · papelera 18 · inventario 23 · importación 26 · identidad 25 · modelos 20. Cada módulo `lib/` nuevo estrena la suya.
 - **Skills (2):** `verificacion-pre-merge`, `clasificacion-inedit`. Deliberadamente pocas — el aprendizaje por fase va al Registro, no a skills nuevas. *(Nota de juicio, no de medición: el objetivo "8–12" de CLAUDE.md sigue sin alcanzarse porque pocas cosas cumplen el criterio estricto de creación; no se inventan skills para llenar el rango. Claude Code no expone conteos de disparo, así que esto es estimación.)*
 - **Comandos (4):** `/diagnostico`, `/verificar`, `/pr-borrador`, `/mantenimiento-proyecto`.
