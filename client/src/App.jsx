@@ -1655,6 +1655,26 @@ export default function App({ onSalir }) {
                 // Marcas honestas de la IA: se registran para el reporte, sin UI
                 // nueva. En lote NO se pregunta (eso es solo del chat); se anota.
                 categoriaNueva: !!g.item.categoriaNueva, familiaNueva: !!g.item.familiaNueva };
+              /* RECLASIFICACIÓN VISIBLE. El reporte marcaba solo las categorías
+                 NUEVAS, así que una decisión igual de importante quedaba muda:
+                 cuando el asistente MUEVE un producto lejos de la categoría que
+                 traía el archivo hacia otra que YA EXISTÍA. Eso es exactamente
+                 "reutilizar antes de inventar" funcionando — pero si no se
+                 registra, nadie puede revisarlo, y una reclasificación silenciosa
+                 es indistinguible de un error silencioso.
+                 Se compara con la clave sin acentos (ILUMINACIÓN == ILUMINACION):
+                 un cambio de ortografía no es una reclasificación. */
+              const catArchivo = String(((estado.datosFila || [])[i] || {}).categoria || "").trim();
+              const catFinal = String(g.item.categoria || "").trim();
+              if (catArchivo && catFinal && claveComparacion(catArchivo) !== claveComparacion(catFinal)) {
+                reg.categoriaPropuesta = catArchivo;
+                reg.categoriaFinal = catFinal;
+                /* ¿El destino ya existía ANTES de este producto? `base` aún no
+                   incluye a g.item en este punto de la comparación, así que se
+                   mira contra las categorías previas del negocio. */
+                const yaExistia = base.slice(1).some((p) => claveComparacion(p.categoria) === claveComparacion(catFinal));
+                reg.reclasificada = yaExistia ? "a una que ya existía" : "a una nueva";
+              }
               estado.guardados.push(reg);
               seguidos = 0;
               /* PRECIO DE LA FILA — local, sin gastar un token: la matemática es

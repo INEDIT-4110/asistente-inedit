@@ -157,7 +157,8 @@ export function hojasDelReporte(estado) {
          ESTADO_PRECIO dice por qué falta cuando falta — «sin margen» y «sin
          costo» no son lo mismo, y ninguno es un fallo del producto. */
       nombre: "GUARDADOS",
-      header: ["LINEA", "NOMBRE", "REFERENCIA", "AVISOS_DE_FORMATO", "PRECIO", "ESTADO_PRECIO", "CATEGORIA_NUEVA", "FAMILIA_NUEVA"],
+      header: ["LINEA", "NOMBRE", "REFERENCIA", "AVISOS_DE_FORMATO", "PRECIO", "ESTADO_PRECIO",
+        "CATEGORIA_NUEVA", "FAMILIA_NUEVA", "CATEGORIA_DEL_ARCHIVO", "RECLASIFICADO_A", "RECLASIFICACION"],
       filas: (estado.guardados || []).map((g) => ({
         LINEA: g.linea || "", NOMBRE: g.nombre || "", REFERENCIA: g.referencia || "",
         AVISOS_DE_FORMATO: g.avisos || 0,
@@ -166,6 +167,13 @@ export function hojasDelReporte(estado) {
         // Marcas de la IA: qué productos propusieron clasificación nueva.
         CATEGORIA_NUEVA: g.categoriaNueva ? "sí" : "",
         FAMILIA_NUEVA: g.familiaNueva ? "sí" : "",
+        /* RECLASIFICACIONES. Marcar solo lo "nuevo" dejaba muda la decisión de
+           MOVER un producto lejos de la categoría que traía el archivo. Estas
+           tres columnas la hacen revisable: qué proponía el archivo, dónde acabó,
+           y si el destino ya existía (reutilizar) o se creó. */
+        CATEGORIA_DEL_ARCHIVO: g.categoriaPropuesta || "",
+        RECLASIFICADO_A: g.categoriaPropuesta ? (g.categoriaFinal || "") : "",
+        RECLASIFICACION: g.reclasificada || "",
       })),
     },
     {

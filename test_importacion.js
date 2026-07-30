@@ -162,6 +162,26 @@
     ok("no muta la lista de entrada", (() => { const a = [1, 2, 3, 4, 5]; L.proximaTanda(a, 2); return a.length === 5; })());
   }
 
+  console.log("— EL REPORTE MUESTRA LAS RECLASIFICACIONES, no solo lo nuevo —");
+  {
+    const estado = L.estadoNuevo(["a", "b", "c"]);
+    estado.guardados = [
+      { linea: "a", nombre: "BROCA X", referencia: "BR-X", categoriaPropuesta: "FIJACION VARIOS", categoriaFinal: "BROCAS", reclasificada: "a una que ya existía" },
+      { linea: "b", nombre: "COSA Y", referencia: "CO-Y", categoriaNueva: true },
+      { linea: "c", nombre: "TAL Z", referencia: "TA-Z" },
+    ];
+    const gu = L.hojasDelReporte(estado).find((h) => h.nombre === "GUARDADOS");
+    ok("el encabezado trae las columnas de reclasificación",
+      ["CATEGORIA_DEL_ARCHIVO", "RECLASIFICADO_A", "RECLASIFICACION"].every((c) => gu.header.includes(c)), gu.header);
+    ok("se ve qué proponía el archivo y dónde acabó",
+      gu.filas[0].CATEGORIA_DEL_ARCHIVO === "FIJACION VARIOS" && gu.filas[0].RECLASIFICADO_A === "BROCAS", gu.filas[0]);
+    ok("se distingue reutilizar una existente de crear una nueva",
+      /ya existía/.test(gu.filas[0].RECLASIFICACION), gu.filas[0].RECLASIFICACION);
+    ok("un producto NO reclasificado deja esas columnas vacías",
+      gu.filas[2].CATEGORIA_DEL_ARCHIVO === "" && gu.filas[2].RECLASIFICACION === "", gu.filas[2]);
+    ok("categoría nueva sigue marcándose aparte", gu.filas[1].CATEGORIA_NUEVA === "sí", gu.filas[1]);
+  }
+
   console.log("\nRESULTADO importación: " + pass + " ✓ / " + fail + " ✗");
   process.exit(fail ? 1 : 0);
 })();
