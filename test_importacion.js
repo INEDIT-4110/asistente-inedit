@@ -51,6 +51,66 @@
     ok("mismo nombre y ninguna con precio -> duplicada (excluible)", tiposDe(res, 1).includes("duplicada"), tiposDe(res, 1));
   }
 
+  console.log("— HUECO REAL DEL EXAMEN 728: precio NO COMPARABLE (una sí, otra no) —");
+  {
+    /* Caso real: «copa cerda metal truper 1/4 x 3/4», $10.900 frente a sin
+       precio. Antes se excluía como duplicada: se perdía un producto real.
+       La ausencia de un dato NO es prueba de igualdad. */
+    const res = V.revisar([fila("COPA CERDA METAL 1/4", "10900"), fila("COPA CERDA METAL 1/4", "")]);
+    ok("una con precio y la otra sin -> faltaDiferenciador (se CONSERVA)", tiposDe(res, 1).includes("faltaDiferenciador"), tiposDe(res, 1));
+    ok("y NO se marca duplicada", !tiposDe(res, 1).includes("duplicada"), tiposDe(res, 1));
+    const fuera = V.indicesAExcluir(res, V.tiposExcluiblesPorDefecto(res));
+    ok("no se excluye", !fuera.has(1), [...fuera]);
+    ok("el motivo dice que la falta de dato no prueba igualdad",
+      /una trae precio y la otra no/.test((res.hallazgos.find((h) => h.i === 1 && h.tipo === "faltaDiferenciador") || {}).detalle || ""));
+  }
+
+  console.log("— SEÑAL POR SKU DE PROVEEDOR (caso observado en el archivo real) —");
+  {
+    const conSku = (d, p, sku) => ({ ...fila(d, p), sku });
+    const res = V.revisar([conSku("BROCA 5/16", "6000", "11591"), conSku("BROCA 5/16", "6000", "")]);
+    ok("una con SKU y la otra sin -> faltaDiferenciador", tiposDe(res, 1).includes("faltaDiferenciador"), tiposDe(res, 1));
+    const res2 = V.revisar([conSku("BROCA 1/2", "6000", "A1"), conSku("BROCA 1/2", "6000", "B2")]);
+    ok("SKU distintos -> faltaDiferenciador", tiposDe(res2, 1).includes("faltaDiferenciador"), tiposDe(res2, 1));
+    const res3 = V.revisar([conSku("BROCA 3/8", "6000", "A1"), conSku("BROCA 3/8", "6000", "A1")]);
+    ok("mismo SKU y mismo precio -> sigue siendo duplicada", tiposDe(res3, 1).includes("duplicada"), tiposDe(res3, 1));
+  }
+
+  console.log("— SEÑAL POR CATEGORÍA: la más DÉBIL, y el motivo PREGUNTA (no afirma) —");
+  {
+    const conCat = (d, p, cat) => ({ ...fila(d, p), categoria: cat });
+    const res = V.revisar([conCat("TAPON PVC 1", "700", "TUBERIA PVC"), conCat("TAPON PVC 1", "700", "ACCESORIOS CORTINAS")]);
+    ok("mismo nombre y precio pero categorías distintas -> faltaDiferenciador (se conserva)", tiposDe(res, 1).includes("faltaDiferenciador"), tiposDe(res, 1));
+    const det = (res.hallazgos.find((h) => h.i === 1 && h.tipo === "faltaDiferenciador") || {}).detalle || "";
+    ok("el motivo PREGUNTA si es error de clasificación, no afirma una intención del negocio",
+      /confirma si es un error de clasificación/.test(det) && !/archiv/.test(det), det.slice(0, 90));
+    ok("la categoría es la señal más débil (fuerza 1 < precio 3)",
+      (res.hallazgos.find((h) => h.i === 1 && h.tipo === "faltaDiferenciador") || {}).fuerza === 1);
+    const resPrecio = V.revisar([fila("X", "100"), fila("X", "200")]);
+    ok("el precio es la señal más fuerte (fuerza 3)",
+      (resPrecio.hallazgos.find((h) => h.i === 1 && h.tipo === "faltaDiferenciador") || {}).fuerza === 3);
+  }
+
+  console.log("— EL REPORTE CONTABILIZA LAS EXCLUIDAS (nada fuera del reporte) —");
+  {
+    const estado = L.estadoNuevo(["linea A", "linea B"], [{ linea: "linea C", motivo: "Repetida" }]);
+    ok("estadoNuevo guarda las excluidas sin meterlas en lineas",
+      estado.excluidas.length === 1 && estado.lineas.length === 2, { exc: estado.excluidas.length, lin: estado.lineas.length });
+    const hojas = L.hojasDelReporte(estado);
+    const nombres = hojas.map((h) => h.nombre);
+    ok("el reporte trae hoja EXCLUIDAS", nombres.includes("EXCLUIDAS"), nombres);
+    ok("y hoja CUADRE", nombres.includes("CUADRE"), nombres);
+    const hojaExc = hojas.find((h) => h.nombre === "EXCLUIDAS");
+    ok("la excluida aparece con su motivo", hojaExc.filas[0].LINEA === "linea C" && /Repetida/.test(hojaExc.filas[0].MOTIVO), hojaExc.filas[0]);
+    const c = L.cuadreDelReporte(estado);
+    ok("el cuadre cuenta la excluida dentro del total", c.total === 3 && c.excluidas === 1, c);
+    ok("con 2 por procesar y 1 excluida, el cuadre CUADRA", c.porProcesar === 2 && c.cuadra === true, c);
+    estado.hechas = [0]; estado.guardados = [{ i: 0, linea: "linea A" }];
+    const c2 = L.cuadreDelReporte(estado);
+    ok("tras guardar una, sigue cuadrando (1 guardada + 1 por procesar + 1 excluida = 3)",
+      c2.guardados === 1 && c2.porProcesar === 1 && c2.contabilizadas === 3 && c2.cuadra === true, c2);
+  }
+
   console.log("— SEÑAL POR COSTO cuando no hay PRECIO_VENTA —");
   {
     const res = V.revisar([fila("NIPLE 1", "", "1000"), fila("NIPLE 1", "", "5000")]);

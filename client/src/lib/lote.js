@@ -22,7 +22,7 @@ export function claveBorrador(wsId) { return "lote:" + wsId + ":borrador"; }
 
 /* Estado inicial de un lote que empieza. `hechas` guarda ÍNDICES de la lista
    original: así se sabe exactamente qué falta aunque el orden se conserve. */
-export function estadoNuevo(lineas) {
+export function estadoNuevo(lineas, excluidas) {
   return {
     id: "lote_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 8),
     creado: Date.now(),
@@ -31,6 +31,13 @@ export function estadoNuevo(lineas) {
     pendientes: [],   // { i, linea, pregunta, opciones, resp } — ya pagadas
     errores: [],      // { i, linea, motivo }
     guardados: [],    // { i, linea, nombre, referencia, avisos }
+    /* Las que el PRE-VUELO dejó fuera. NO entran a `lineas` (no se procesan, no
+       se pagan), pero se REGISTRAN para que aparezcan en el reporte con su
+       motivo. Antes se filtraban antes de llegar aquí y el reporte no las
+       mencionaba: una línea de la lista podía no salir en ningún sitio del
+       archivo descargado, que es justo lo que "nada se descarta en silencio"
+       prohíbe. */
+    excluidas: (excluidas || []).slice(),   // { linea, motivo }
   };
 }
 
@@ -125,7 +132,21 @@ export function mensajeCortacircuitos({ seguidos, tope, ultimoMotivo, guardados,
    `message` de una excepción: un error crudo puede traer rutas del servidor o
    trozos de la cadena de conexión.
 ---------------------------------------------------------------------------- */
-export const HOJAS_REPORTE = ["GUARDADOS", "PENDIENTES", "ERRORES"];
+export const HOJAS_REPORTE = ["GUARDADOS", "PENDIENTES", "ERRORES", "EXCLUIDAS", "CUADRE"];
+
+/* CUADRE — el requisito de aceptación hecho número: toda línea de la lista está
+   en exactamente una de las categorías, y la suma tiene que dar el total. Sin
+   esto hay que sumar cuatro hojas a mano para saber si se perdió algo. */
+export function cuadreDelReporte(estado) {
+  const total = (estado.lineas || []).length + (estado.excluidas || []).length;
+  const guardados = (estado.guardados || []).length;
+  const pendientes = (estado.pendientes || []).length;
+  const errores = (estado.errores || []).length;
+  const excluidas = (estado.excluidas || []).length;
+  const porProcesar = indicesPorProcesar(estado, false).length;
+  const contabilizadas = guardados + pendientes + errores + excluidas + porProcesar;
+  return { total, guardados, pendientes, errores, excluidas, porProcesar, contabilizadas, cuadra: contabilizadas === total };
+}
 
 export function hojasDelReporte(estado) {
   return [
@@ -156,6 +177,31 @@ export function hojasDelReporte(estado) {
       nombre: "ERRORES",
       header: ["LINEA", "MOTIVO"],
       filas: (estado.errores || []).map((e) => ({ LINEA: e.linea || "", MOTIVO: e.motivo || "" })),
+    },
+    {
+      /* Las que no se procesaron por decisión del pre-vuelo. Aparecen SIEMPRE,
+         aunque no se haya gastado un token en ellas: que una línea no llegue a
+         la IA no es razón para que desaparezca del reporte. */
+      nombre: "EXCLUIDAS",
+      header: ["LINEA", "MOTIVO"],
+      filas: (estado.excluidas || []).map((e) => ({ LINEA: e.linea || "", MOTIVO: e.motivo || "" })),
+    },
+    {
+      nombre: "CUADRE",
+      header: ["CONCEPTO", "LINEAS"],
+      filas: (() => {
+        const c = cuadreDelReporte(estado);
+        return [
+          { CONCEPTO: "Guardados", LINEAS: c.guardados },
+          { CONCEPTO: "Pendientes (preguntas por resolver)", LINEAS: c.pendientes },
+          { CONCEPTO: "Errores", LINEAS: c.errores },
+          { CONCEPTO: "Excluidas por el pre-vuelo", LINEAS: c.excluidas },
+          { CONCEPTO: "Por procesar (quedan para retomar)", LINEAS: c.porProcesar },
+          { CONCEPTO: "TOTAL CONTABILIZADO", LINEAS: c.contabilizadas },
+          { CONCEPTO: "TOTAL DE LA LISTA", LINEAS: c.total },
+          { CONCEPTO: c.cuadra ? "CUADRA: ninguna línea se perdió" : "NO CUADRA: revisar", LINEAS: c.cuadra ? "SI" : "NO" },
+        ];
+      })(),
     },
   ];
 }

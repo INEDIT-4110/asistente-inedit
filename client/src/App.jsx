@@ -1493,6 +1493,20 @@ export default function App({ onSalir }) {
     }
 
     const fuera = indicesAExcluir(lote.revision.resultado, lote.revision.excluir);
+    /* Se anota QUÉ se queda fuera y POR QUÉ **antes** de filtrar: después ya no
+       existe la información. Estas líneas no se procesan (no se pagan) pero sí
+       entran al estado para aparecer en el reporte. Requisito de aceptación:
+       ninguna línea puede quedar fuera del reporte. */
+    const detallePorFila = new Map();
+    for (const h of lote.revision.resultado.hallazgos) {
+      if (!fuera.has(h.i)) continue;
+      if (!detallePorFila.has(h.i)) detallePorFila.set(h.i, []);
+      detallePorFila.get(h.i).push(h.detalle || h.tipo);
+    }
+    const excluidasReporte = [...fuera].sort((a, b) => a - b).map((i) => ({
+      linea: (filas[i] && filas[i].descripcion) || "(sin descripción)",
+      motivo: (detallePorFila.get(i) || ["Excluida en la revisión previa."]).join(" · "),
+    }));
     filas = filas.filter((_, i) => !fuera.has(i));
     /* Las líneas y sus datos de precio se construyen EN LA MISMA PASADA para
        que los índices no se desalineen: filtrar por separado dejaría el precio
@@ -1526,13 +1540,13 @@ export default function App({ onSalir }) {
     }
     if (partes.length) setAviso({ tipo: hayTecho ? "err" : "ok", texto: partes.join(" ") });
 
-    const estado = Lote.estadoNuevo(lineas);
+    const estado = Lote.estadoNuevo(lineas, excluidasReporte);
     estado.datosFila = datosFila;   // costo/margen/categoría/precioVenta de la plantilla, por índice
     /* Fase 6.5 (corrección 4): el proceso toma posesión de la lista -> se LIMPIA
        el borrador y la lista en pantalla. El excedente NO se pierde: vive en
        `estado`, retomable. Así no invita a reprocesar y volver a gastar tokens. */
     await limpiarBorradorLote(wsId);
-    setLote((prev) => ({ ...prev, texto: "", filas: [], revision: null }));
+    setLote((prev) => ({ ...prev, texto: "", filas: [], revision: null, excluidas: excluidasReporte, lineasTotales: lineas }));
     await correrLote(estado, Lote.indicesPorProcesar(estado, false));
   }
 
@@ -1795,8 +1809,14 @@ export default function App({ onSalir }) {
       guardados: r.ok.map((o) => ({ linea: o.linea, nombre: (o.item && o.item.nombre) || "", referencia: (o.item && o.item.referencia) || "", avisos: o.avisos || 0 })),
       pendientes: r.pendientes.map((p) => ({ linea: p.linea, pregunta: p.pregunta })),
       errores: r.errores.map((e) => ({ linea: e.linea, motivo: e.motivo })),
+      /* Las excluidas y las líneas del lote vienen del estado del proceso, no de
+         `resultados`: sin ellas la hoja CUADRE no podría demostrar que ninguna
+         línea de la lista se perdió — que es para lo que existe. */
+      excluidas: lote.excluidas || [],
+      lineas: lote.lineasTotales || [],
+      hechas: r.ok.map((_, k) => k),   // solo para que el cuadre cuente lo ya hecho
     };
-    if (!estado.guardados.length && !estado.pendientes.length && !estado.errores.length) {
+    if (!estado.guardados.length && !estado.pendientes.length && !estado.errores.length && !estado.excluidas.length) {
       setAviso({ tipo: "err", texto: "Todavía no hay resultados que reportar." }); return;
     }
     descargarLibro("Lote_" + ws.submarca.replace(/\s+/g, "_") + ".xlsx", Lote.hojasDelReporte(estado));

@@ -88,6 +88,60 @@ function precioDigitos(fila) {
 }
 
 /* ---------------------------------------------------------------------------
+   ¿DOS LÍNEAS CON EL MISMO NOMBRE SON EL MISMO PRODUCTO?
+   ---------------------------------------------------------------------------
+   Solo se responde "sí" cuando NO hay NINGUNA señal de que difieran. Cualquier
+   señal de diferencia —o la simple FALTA de información para compararlas— manda
+   conservar las dos: excluir de más destruye un producto real, y eso no se
+   deshace desde un reporte.
+
+   Las señales, ORDENADAS POR FUERZA (la fuerza decide qué revisar primero, no
+   si se conserva o no: con cualquiera de ellas se conserva):
+
+   3 · PRECIO — la más fuerte. Dos precios distintos son dos productos: el caso
+       BUJE ($2.000 vs $16.800) no es la misma pieza cargada dos veces. Y un
+       precio presente frente a uno ausente NO es prueba de igualdad: la
+       ausencia de un dato nunca lo es. Este segundo caso era un HUECO REAL —
+       se excluía en silencio un producto diferenciado— y lo encontró el examen
+       del catálogo real de Ferretería («copa cerda metal truper 1/4 x 3/4»,
+       $10.900 frente a sin precio).
+
+   2 · SKU DEL PROVEEDOR — identidad de origen. Si una línea trae el código del
+       proveedor y la otra no, o traen códigos distintos, hay algo que las
+       separa. Caso observado en el mismo archivo (SKU 11591 frente a vacío).
+
+   1 · CATEGORÍA — la más DÉBIL, y con cuidado: en las listas reales la columna
+       suele venir de una clasificación automática por palabra clave, no de una
+       decisión deliberada del negocio. Que dos líneas figuren en categorías
+       distintas puede ser un error de esa clasificación tanto como dos
+       productos reales. Por eso el motivo PREGUNTA en vez de afirmar una
+       intención que nadie verificó.
+
+   NO es señal (todavía) la MARCA: en el examen de las 728 no apareció ningún
+   par repetido que difiriera en marca (0 casos), así que no se añade una regla
+   que ningún dato respalda. Queda anotado para vigilarlo en listas futuras: el
+   día que aparezca, es una línea más aquí con la misma lógica del SKU.
+
+   Sin ninguna señal (mismo nombre, misma categoría, mismo SKU o ninguno, mismo
+   precio o ninguno) sí se trata como repetición y se OFRECE excluirla — siempre
+   de forma visible y desmarcable, nunca a espaldas de nadie.
+--------------------------------------------------------------------------- */
+function porQueDifieren(fila, previa) {
+  const pa = precioDigitos(fila), pb = previa.precio;
+  if (pa && pb && pa !== pb) return { motivo: "traen PRECIOS DISTINTOS", fuerza: 3 };
+  if ((pa && !pb) || (!pa && pb)) return { motivo: "una trae precio y la otra no (la falta de un dato no prueba que sean iguales)", fuerza: 3 };
+
+  const sa = String((fila && fila.sku) || "").trim(), sb = previa.sku;
+  if (sa && sb && sa !== sb) return { motivo: "traen SKU de proveedor DISTINTO", fuerza: 2 };
+  if ((sa && !sb) || (!sa && sb)) return { motivo: "una trae SKU de proveedor y la otra no", fuerza: 2 };
+
+  const ca = claveComparacion(fila && fila.categoria), cb = previa.categoria;
+  if (ca && cb && ca !== cb) return { motivo: "figuran hoy en categorías distintas: confirma si es un error de clasificación o si son dos productos reales", fuerza: 1 };
+
+  return null;
+}
+
+/* ---------------------------------------------------------------------------
    revisar(filas, opciones) -> { hallazgos, porFila, resumen }
      filas    : [{ descripcion, categoria, familia, ... }]
      catalogo : productos ya guardados del negocio (para el escenario 6)
@@ -99,17 +153,25 @@ export function revisar(filas, { catalogo = [], ejemplos = [], precios = {} } = 
   const hallazgos = [];
   const porFila = lista.map(() => []);
 
-  const anotar = (i, tipo, detalle) => { hallazgos.push({ i, tipo, detalle }); porFila[i].push(tipo); };
+  /* `fuerza` (opcional) ordena qué revisar primero dentro de un mismo tipo: el
+     precio pesa más que el SKU, y el SKU más que la categoría. No decide si se
+     conserva —eso ya lo decidió el tipo—, solo la prioridad de revisión. */
+  const anotar = (i, tipo, detalle, fuerza) => { hallazgos.push({ i, tipo, detalle, fuerza: fuerza || 0 }); porFila[i].push(tipo); };
 
-  /* Catálogo: clave de nombre -> dígitos de su precio guardado, para poder
-     separar "ya existe igual" (excluible) de "existe con precio distinto"
-     (falta diferenciador, se conserva). */
+  /* Catálogo: clave de nombre -> los mismos campos comparables que se usan
+     entre líneas del archivo, para que "ya existe" y "existe pero distinto" se
+     decidan con el MISMO criterio dentro y fuera del archivo. */
   const enCatalogo = new Map();
   for (const p of catalogo) {
     const k = claveComparacion(p.nombre);
     if (!k || enCatalogo.has(k)) continue;
     const reg = precios && precios[p.id];
-    enCatalogo.set(k, reg && reg.precioFinal != null ? String(reg.precioFinal).replace(/\D/g, "") : "");
+    enCatalogo.set(k, {
+      i: -1,
+      precio: reg && reg.precioFinal != null ? String(reg.precioFinal).replace(/\D/g, "") : "",
+      sku: String(p.sku || "").trim(),
+      categoria: claveComparacion(p.categoria),
+    });
   }
   const deEjemplo = new Set(ejemplos.map(claveComparacion).filter(Boolean));
   const vistas = new Map(); // clave -> { i: primer índice, precio: dígitos }
@@ -125,19 +187,30 @@ export function revisar(filas, { catalogo = [], ejemplos = [], precios = {} } = 
     const precioAqui = precioDigitos(fila);
     if (vistas.has(clave)) {
       const prev = vistas.get(clave);
-      if (precioAqui && prev.precio && precioAqui !== prev.precio) {
-        anotar(i, "faltaDiferenciador", "Mismo nombre que la línea " + (prev.i + 1) + " pero PRECIO DISTINTO: casi seguro son productos distintos a los que les falta el dato que los diferencia (cédula, material, marca). No se fusionan; se conservan ambos y conviene precisarlos.");
+      const dif = porQueDifieren(fila, prev);
+      if (dif) {
+        /* NO se fusionan y NO se excluyen: es un producto sin profundizar, al
+           que le falta la cédula / el material / la marca que lo diferencia.
+           El motivo concreto viaja en el detalle, y `fuerza` permite ordenar
+           qué revisar primero (el precio pesa más que la categoría). */
+        anotar(i, "faltaDiferenciador", "Mismo nombre que la línea " + (prev.i + 1) + " pero " + dif.motivo
+          + ". No se fusionan: se conservan las dos y conviene precisar qué las diferencia.", dif.fuerza);
       } else {
-        anotar(i, "duplicada", "Repetida (ya está en la línea " + (prev.i + 1) + ").");
+        anotar(i, "duplicada", "Repetida (ya está en la línea " + (prev.i + 1) + "): mismo nombre, misma categoría y sin ninguna diferencia de precio ni de SKU.");
       }
     } else {
-      vistas.set(clave, { i, precio: precioAqui });
+      vistas.set(clave, { i, precio: precioAqui, sku: String(fila.sku || "").trim(), categoria: claveComparacion(fila && fila.categoria) });
     }
 
     if (enCatalogo.has(clave)) {
-      const precioCat = enCatalogo.get(clave);
-      if (precioAqui && precioCat && precioAqui !== precioCat) {
-        anotar(i, "faltaDiferenciador", "Ya hay un producto con este nombre en el catálogo pero con PRECIO DISTINTO: probablemente es otro producto al que le falta el dato diferenciador. No se fusiona; revísalo antes de crearlo.");
+      /* MISMO criterio que entre líneas del archivo: solo se da por repetido
+         cuando no hay ninguna señal de diferencia. Antes aquí solo se miraba el
+         precio, así que un producto con SKU distinto —o archivado en otra
+         categoría— se marcaba como "ya existe" y se excluía. */
+      const difCat = porQueDifieren(fila, enCatalogo.get(clave));
+      if (difCat) {
+        anotar(i, "faltaDiferenciador", "Ya hay un producto con este nombre en el catálogo, pero " + difCat.motivo
+          + ". No se fusiona: revísalo antes de crearlo.", difCat.fuerza);
       } else {
         anotar(i, "yaEnCatalogo", "Ya existe un producto con este nombre en el catálogo.");
       }

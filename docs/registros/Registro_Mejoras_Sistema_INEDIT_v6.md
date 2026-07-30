@@ -243,4 +243,35 @@ Rangos = un producto (guion en nombre, barra en referencia) · modelo tras la ma
 
 ---
 
+## 21. Examen del catálogo real de Ferretería (728) — Etapa 1: pre-vuelo
+
+> El examen se corrió con los **módulos reales** del asistente sobre el archivo real, **sin gastar un token**. Encontró **dos huecos de fondo**, los dos contra el requisito de aceptación *"ninguno puede perderse, descartarse en silencio, ni quedar fuera del reporte"*. Ese requisito queda como **principio permanente para cualquier lista**, no solo para este archivo.
+
+**Contenido verificado de forma independiente y cuadra:** 728 productos · suma de precios **$9.474.550 exacta** · 10 familias · 38 categorías · 256 sin precio · 669 sin SKU · 703 sin marca · 0 nombres >80 · 87 POR CLASIFICAR · 0 descripciones vacías.
+
+### Hueco 1 — "la ausencia de un dato no es prueba de igualdad"
+`revisar()` solo marcaba `faltaDiferenciador` cuando **ambas** líneas traían precio y diferían. Con **una con precio y la otra sin**, caía a `duplicada` y se **excluía por defecto**: un producto real descartado en silencio.
+
+Caso que lo destapó: **`copa cerda metal truper 1/4 x 3/4`** → `$10.900` frente a **sin precio**, y además con **SKU 11591 frente a vacío**. Con el hueco abierto la partición del archivo daba 6+5; cerrado da **11 repetidos = 7 falta-diferenciador + 4 duplicados exactos**, que es la partición correcta.
+
+**`porQueDifieren()`** decide ahora con señales **ordenadas por fuerza** — y con cualquiera de ellas se **conserva**; la fuerza solo prioriza qué revisar primero:
+1. **Precio** (fuerza 3): presentes y distintos, **o** uno presente y otro ausente (no comparable).
+2. **SKU del proveedor** (fuerza 2): distintos, o uno presente y otro ausente. Caso observado en el archivo.
+3. **Categoría** (fuerza 1, la más débil): en las listas reales esa columna suele venir de una **clasificación automática por palabra clave**, no de una decisión deliberada del negocio. Por eso el motivo **pregunta** — *"figuran hoy en categorías distintas: confirma si es un error de clasificación o si son dos productos reales"* — en vez de afirmar una intención que nadie verificó.
+
+**Marca: 0 casos** en las 728, así que **no se añadió** una señal que ningún dato respalda. Queda anotado: el día que aparezca un par que difiera en marca, es una línea más con la misma lógica del SKU.
+
+El mismo criterio se aplicó a la comparación **contra el catálogo** (antes solo mirable por precio): un producto con SKU distinto o archivado en otra categoría ya no se marca "ya existe" ni se excluye.
+
+### Hueco 2 — las líneas excluidas no llegaban al reporte
+`procesarLote` filtraba las excluidas **antes** de `estadoNuevo`, y el reporte solo tenía GUARDADOS/PENDIENTES/ERRORES. Se veían en el panel de pre-vuelo (desmarcables), pero **el archivo descargado no las mencionaba** — una línea de la lista podía no aparecer en ningún sitio.
+
+- `estadoNuevo(lineas, excluidas)` registra las excluidas **sin meterlas en `lineas`**: no se procesan ni se pagan, pero existen.
+- Reporte a **cinco hojas**: + **`EXCLUIDAS`** (línea y motivo) y + **`CUADRE`**, que hace el requisito un número comprobable de un vistazo: `guardados + pendientes + errores + excluidas + por procesar = total de la lista`, con un "CUADRA / NO CUADRA" explícito.
+
+### Resultado
+**Etapa 1: 32 ✓ / 0 ✗.** Las 728 entran (ninguna se cae antes de empezar) · `PRECIO_VENTA` en su campo y **nunca** como costo · los 87 POR CLASIFICAR se leen y **no** se excluyen · sin-precio (256) y sin-marca (703) bien separados · la falta de precio **nunca** es por sí sola motivo de exclusión · cuadre 724 a procesar + 4 excluidas = 728. `test_importacion.js` pasa de 26 a **44** pruebas con los casos dorados nuevos.
+
+---
+
 *Gobernanza (Parte XVI): al integrar estos cambios al estándar (fase de partes que sigue), se documentan como normas o apéndice con fecha. El asistente queda congelado en V1 con este lote aplicado, hasta previo aviso.*
