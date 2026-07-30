@@ -81,6 +81,21 @@ La especificación de la calculadora (§6) dice que los gastos operativos —nó
 
 ---
 
+## 6 · Aislamiento de datos entre negocios y empresas (lo que haría un RLS)
+
+**Dónde:** la tabla `kv` completa — `server/db.js`, `server/routes/kv.js`, `server/routes/auth.js`.
+**Introducido en:** Fase 1 (el diseño de una sola tabla clave-valor con el negocio en la clave).
+
+Todo vive en **una tabla plana** y la separación entre negocios es **solo el prefijo de la clave** (`cat:{negocio}:…`, `learn:{negocio}:…`, `precio:{negocio}:…`). No hay ninguna barrera en la base: ni Row-Level Security de Postgres, ni un `empresa_id` como columna con política. La única cosa que impide que una sesión lea las claves de otro negocio es que el cliente pida el prefijo correcto — y el punto 1 de este documento explica que el endpoint **no** lo comprueba.
+
+**CONDICIÓN EXPLÍCITA — qué bloquea y qué no:**
+- **NO bloquea el lanzamiento de hoy.** Con **una sola empresa real** usándolo (INEDIT) y una contraseña de equipo compartida, todos los negocios pertenecen al mismo dueño: leer el catálogo de otro negocio de la misma empresa no es una fuga, es una función de la interfaz (el selector de negocio).
+- **SÍ bloquea agregar una segunda empresa.** El día que exista un segundo cliente en la misma base, esta ausencia deja de ser teórica: una sesión de la empresa A podría leer —y escribir— las claves de la empresa B con solo pedir su prefijo. **No se admite una segunda empresa hasta cerrar este punto**, junto con los puntos 1 (`prefijoPermitido`), 2 (`puede()` solo de cliente) y 4 (identidad del techo afirmada por el cliente), que son las tres caras del mismo problema: hoy nada de lo que el cliente afirma sobre su identidad se verifica.
+
+**Qué hacer en Fase 2:** con `req.session.user.empresa` existiendo, cerrar en este orden — (a) `prefijoPermitido` valida que el prefijo pertenezca a un negocio de la empresa de la sesión y se aplica a **todas** las operaciones de `kv`; (b) el techo lee la empresa de la sesión, no del cuerpo de la petición; (c) evaluar RLS de Postgres como segunda capa, con la empresa como variable de sesión de la conexión, para que un fallo de la capa de aplicación no baste para cruzar datos. Lo (a) y (b) son obligatorios; (c) es defensa en profundidad y puede ir después.
+
+---
+
 ## Al cerrar cada uno
 
 Táchalo aquí y anótalo en el Registro de Mejoras de la versión correspondiente. Si un pendiente deja de aplicar porque el diseño cambió, **dilo explícitamente** en vez de borrarlo en silencio.

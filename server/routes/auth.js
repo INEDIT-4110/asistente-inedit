@@ -1,6 +1,8 @@
 const express = require("express");
 const crypto = require("crypto");
 
+const { limitar, devolver, claveDe } = require("../limites");
+
 const router = express.Router();
 
 /* ============================================================================
@@ -40,6 +42,10 @@ function login(req, res) {
   if (!igualSeguro(password, esperada)) {
     return res.status(401).json({ error: "Contraseña incorrecta." });
   }
+  /* El intento ACERTADO se devuelve a la cuota: quien sabe la contraseña no
+     debe quedarse sin margen por haberse equivocado antes. Solo los fallos
+     consumen el presupuesto de fuerza bruta. */
+  devolver("login", claveDe(req));
   req.session.authed = true;
   req.session.desde = Date.now();
   // Fase 2: req.session.user = { id, empresa, rol };
@@ -78,7 +84,10 @@ function prefijoPermitido(req, prefijo) {
   return true;
 }
 
-router.post("/login", login);
+/* LÍMITE EN EL LOGIN. La contraseña es UNA y compartida: sin esto, probarla por
+   fuerza bruta es gratis. 10 intentos por 15 minutos por origen — suficiente
+   para equivocarse varias veces, inviable para adivinar. */
+router.post("/login", limitar("login"), login);
 router.post("/logout", logout);
 router.get("/session", session);
 

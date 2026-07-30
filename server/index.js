@@ -3,12 +3,14 @@ require("dotenv").config();
 const path = require("path");
 const express = require("express");
 const cookieSession = require("cookie-session");
+const { limitar } = require("./limites");
 
 const { ensureDB } = require("./db");
 const { router: authRouter, requireSession } = require("./routes/auth");
 const kvRouter = require("./routes/kv");
 const asistenteRouter = require("./routes/asistente");
 const usoRouter = require("./routes/uso");
+const { router: saludRouter, anotarLlamadaIA } = require("./routes/salud");
 
 const app = express();
 
@@ -42,9 +44,16 @@ app.use("/api", authRouter);
 
 // A partir de aquí, TODO /api/* exige sesión válida.
 app.use("/api", requireSession);
-app.use("/api/kv", kvRouter);
-app.use("/api/asistente", asistenteRouter);
+app.use("/api/kv", limitar("escritura"), kvRouter);
+/* LÍMITE ANTES DEL PROXY DE LA IA: es la única puerta que gasta dinero real.
+   Va aquí y no dentro de la ruta para que ni un cambio futuro en la ruta pueda
+   dejarla sin guarda. Ver server/limites.js para los números y su razón. */
+app.use("/api/asistente", limitar("asistente"), asistenteRouter);
 app.use("/api/uso", usoRouter);
+/* Monitoreo LIGERO (no una plataforma): un extremo que contesta si la base
+   responde, cuanto se gasto hoy y la tasa de error de la ultima hora. Pide
+   sesion, no es publico, y no devuelve nada sensible. */
+app.use("/api/salud", saludRouter);
 
 // En producción, servir el build estático de React (client/dist).
 const distDir = path.join(__dirname, "..", "client", "dist");

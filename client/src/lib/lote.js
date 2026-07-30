@@ -96,14 +96,40 @@ export function resumenParaRetomar(estado) {
   };
 }
 
-/* Agrupa pendientes por la MISMA pregunta, comparando normalizado (sin tildes,
-   espacios colapsados, mayúsculas) con la misma función que usa el pre-vuelo:
-   una sola definición de "esto es lo mismo" en todo el proyecto. */
+/* ----------------------------------------------------------------------------
+   AGRUPAR PENDIENTES — por SEÑAL ESTRUCTURADA, no por el texto de la pregunta.
+   ----------------------------------------------------------------------------
+   Agrupar por texto NO funciona, y está medido: en el examen del catálogo real
+   de Ferretería, 35 pendientes dieron 35 grupos distintos porque el modelo
+   personaliza cada pregunta («Veo que es lija #100…», «Entendido: LIJA #150…»).
+   Agrupar por el conjunto de OPCIONES tampoco: seis lijas recibieron seis juegos
+   de opciones distintos para la misma decisión. La resolución masiva quedaba
+   inerte justo donde hace falta —en volumen—: 728 líneas habrían significado
+   ~550 preguntas de una en una.
+
+   La clave es `categoría + dimensionFaltante`, las DOS juntas:
+   · `dimensionFaltante` es vocabulario CERRADO que declara el modelo (lo exige
+     RULE_BASE), así que es estable aunque la prosa cambie.
+   · La CATEGORÍA no se puede omitir: "falta el material" de una lija y "falta el
+     material" de una tubería son preguntas distintas, y una respuesta común las
+     estropearía.
+
+   Sin `dimensionFaltante` (respuesta vieja, o un modelo que no lo declaró) se cae
+   al texto: peor agrupación, pero la pendiente NUNCA se pierde.
+---------------------------------------------------------------------------- */
+export function claveDeAgrupacion(p) {
+  const dim = claveComparacion((p && p.dimensionFaltante) || "");
+  const cat = claveComparacion((p && p.categoria) || "");
+  if (dim) return "D:" + cat + "|" + dim;
+  return "T:" + claveComparacion(p && p.pregunta);
+}
+
 export function agruparPendientes(pendientes) {
   const mapa = new Map();
   for (const p of (pendientes || [])) {
-    const k = claveComparacion(p.pregunta);
-    if (!mapa.has(k)) mapa.set(k, { clave: k, pregunta: p.pregunta, opciones: p.opciones || [], items: [] });
+    const k = claveDeAgrupacion(p);
+    if (!mapa.has(k)) mapa.set(k, { clave: k, pregunta: p.pregunta, opciones: p.opciones || [],
+      dimension: p.dimensionFaltante || "", categoria: p.categoria || "", items: [] });
     mapa.get(k).items.push(p);
   }
   return [...mapa.values()].sort((a, b) => b.items.length - a.items.length);

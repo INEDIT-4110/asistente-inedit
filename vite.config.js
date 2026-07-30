@@ -42,6 +42,14 @@ export default defineConfig({
   build: {
     outDir: "dist", // -> client/dist
     emptyOutDir: true,
+    /* SIN SOURCEMAPS en producción. Hoy ya no se generan (es el default de Vite),
+       pero se declara EXPLÍCITO a propósito: un sourcemap publicado entrega el
+       código original del cliente —incluida la forma exacta de las llamadas a
+       /api— a cualquiera que abra las herramientas del navegador. Depender de un
+       default para una propiedad de seguridad es depender de que nadie lo cambie.
+       (La clave de Anthropic nunca está en el cliente: vive solo en el proxy del
+       servidor. Verificado: 0 apariciones en el bundle.) */
+    sourcemap: false,
     // El motor es CommonJS y no está en node_modules: sin esto, Rollup no
     // traduciría su `module.exports` y el import saldría vacío.
     commonjsOptions: {

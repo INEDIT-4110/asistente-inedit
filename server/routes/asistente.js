@@ -1,6 +1,7 @@
 const express = require("express");
 const { registrarUso } = require("../db");
 const { elegirModelo } = require("../modelos");
+const { anotarLlamadaIA } = require("./salud");
 const { estadoTecho } = require("../techo");
 
 const router = express.Router();
@@ -158,6 +159,9 @@ router.post("/", async (req, res) => {
       }).catch(() => {});
     }
 
+    /* Se anota si la llamada salio bien o mal: uso_ia solo guarda los exitos
+       (es la base del techo), asi que sin esto los fallos no dejan rastro. */
+    anotarLlamadaIA(!r.ok);
     return res.status(r.status).json(data);
   } catch (e) {
     return res.status(502).json({ error: { message: "No se pudo contactar con la IA. Inténtalo de nuevo." } });

@@ -27,8 +27,17 @@ function advertenciasRef(prod) {
       if (/\./.test(s) && !/^\d+\.\d+$/.test(s)) { adv.push("El segmento “" + s + "” usa punto fuera del decimal técnico; la referencia no lleva puntos."); continue; }
       // 4) Kelvin a 2 dígitos: un 4-dígitos Kelvin en el ÚLTIMO segmento
       if (idx === segs.length - 1 && KELVIN4.test(s)) { adv.push("El tono de luz va a 2 dígitos en la referencia: " + s + " -> " + s.slice(0, 2) + " (Kelvin, Parte V)."); continue; }
-      // 5) Forma general del segmento
+      /* 5) Forma general del segmento.
+         NÚMERO MIXTO (IN-05-07, resuelto): la forma canónica es
+         `<entero>_<numerador>/<denominador>` — 2"1/2 -> 2_1/2. El guion bajo se
+         eligió porque los otros símbolos ya están tomados: `+` es de calibres
+         compuestos (3x8+8), `-` separa segmentos y `/` ya carga fracción y rango.
+         EL CAMBIO ES ADITIVO: la forma antigua `1/1/2` SIGUE ACEPTADA porque hay
+         18 referencias reales EMT que la usan y no se invalidan hacia atrás.
+         Hacia adelante solo se GENERA la forma nueva (eso lo dice RULE_BASE);
+         la vieja se acepta solo para poder leer lo ya existente. */
       const ok = /^\d+(?:\.\d+)?$/.test(s) || /^\d+x\d+(?:\/\d+)?(?:\+\d+(?:\/\d+)?)?$/i.test(s) || /^\d+\/\d+(?:\/\d+)?$/.test(s) ||
+                 /^\d+_\d+\/\d+$/.test(s) ||
                  /^[A-ZÑ]{1,3}\d+$/i.test(s) || /^(PVC|EMT|SCH)$/i.test(s) || s.length <= 3;
       if (!ok) adv.push("El segmento “" + s + "” debería abreviarse a 2 letras (regla de referencia).");
     }

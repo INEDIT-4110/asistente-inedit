@@ -182,6 +182,45 @@
     ok("categoría nueva sigue marcándose aparte", gu.filas[1].CATEGORIA_NUEVA === "sí", gu.filas[1]);
   }
 
+  console.log("— AGRUPAR PENDIENTES por señal estructurada (el bug del examen 728) —");
+  {
+    /* Caso REAL del examen: seis lijas, seis preguntas redactadas distinto y seis
+       juegos de opciones distintos, pero la MISMA duda. Antes: 6 grupos. */
+    const lijas = [
+      { linea: "LIJA #100", pregunta: "Veo que es lija #100. ¿Es de papel o de tela?", opciones: ["Papel", "Tela"], dimensionFaltante: "material", categoria: "ABRASIVOS Y DISCOS" },
+      { linea: "LIJA #120", pregunta: "Tengo casi todo para tu lija #120. Solo confirma el tipo.", opciones: ["Lija de papel", "Lija de tela", "No sé"], dimensionFaltante: "material", categoria: "ABRASIVOS Y DISCOS" },
+      { linea: "LIJA #150", pregunta: "Entendido: LIJA #150. Necesito el tipo.", opciones: ["Papel (hoja)", "Malla abrasiva"], dimensionFaltante: "material", categoria: "ABRASIVOS Y DISCOS" },
+    ];
+    const g1 = L.agruparPendientes(lijas);
+    ok("tres preguntas redactadas distinto con la misma dimensión -> UN grupo", g1.length === 1, g1.map((x) => x.items.length));
+    ok("el grupo conserva la dimensión y la categoría", g1[0].dimension === "material" && /ABRASIVOS/.test(g1[0].categoria), g1[0]);
+
+    /* La CATEGORÍA no se puede omitir: "falta material" de una lija no es la
+       misma pregunta que "falta material" de una tubería. */
+    const mezcla = [...lijas, { linea: "TUBO 1/2", pregunta: "¿De qué material es el tubo?", opciones: ["PVC", "Galvanizado"], dimensionFaltante: "material", categoria: "TUBERIA PVC PRESION" }];
+    const g2 = L.agruparPendientes(mezcla);
+    ok("misma dimensión pero categoría distinta -> grupos SEPARADOS", g2.length === 2, g2.map((x) => x.categoria + ":" + x.items.length));
+
+    /* Dimensiones distintas dentro de la misma categoría tampoco se mezclan. */
+    const dims = [
+      { linea: "A", pregunta: "p1", dimensionFaltante: "material", categoria: "BROCAS" },
+      { linea: "B", pregunta: "p2", dimensionFaltante: "medida", categoria: "BROCAS" },
+    ];
+    ok("misma categoría con dimensiones distintas -> grupos separados", L.agruparPendientes(dims).length === 2);
+
+    /* Sin la señal se cae al texto: peor agrupación, pero nada se pierde. */
+    const viejas = [
+      { linea: "X", pregunta: "misma pregunta exacta" },
+      { linea: "Y", pregunta: "misma pregunta exacta" },
+      { linea: "Z", pregunta: "otra pregunta" },
+    ];
+    const g3 = L.agruparPendientes(viejas);
+    ok("sin dimensionFaltante cae al texto y NO pierde pendientes", g3.length === 2 && g3[0].items.length === 2, g3.map((x) => x.items.length));
+    ok("ninguna pendiente se pierde al agrupar",
+      L.agruparPendientes(mezcla).reduce((a, x) => a + x.items.length, 0) === mezcla.length);
+    ok("los grupos vienen ordenados de mayor a menor", g2[0].items.length >= g2[1].items.length);
+  }
+
   console.log("\nRESULTADO importación: " + pass + " ✓ / " + fail + " ✗");
   process.exit(fail ? 1 : 0);
 })();
