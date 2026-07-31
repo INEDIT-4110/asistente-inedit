@@ -113,5 +113,22 @@ console.log("— ESTADO para el endpoint de salud: conteos, no identidades —")
   ok("NO expone las claves vigiladas (son identificadores de sesión)", !JSON.stringify(e).includes("ses:"));
 }
 
+console.log("— EL SERVIDOR NO PUEDE MORIR MUDO (guarda) —");
+{
+  /* Nace de un caso real: el proceso se cayó a mitad de un lote de 728 y solo
+     quedó «app crashed», sin traza, así que la causa no se pudo diagnosticar.
+     Esta guarda es de FORMA a propósito —mira que los manejadores sigan en el
+     arranque— porque probar la muerte real exige levantar el proceso, y una
+     guarda que nadie corre no protege. La prueba de comportamiento se hizo
+     aparte, inyectando los dos fallos. */
+  const fs = require("fs");
+  const idx = fs.readFileSync(__dirname + "/server/index.js", "utf8");
+  ok("registra las promesas sin capturar antes de morir", /process\.on\(\s*["']unhandledRejection["']/.test(idx));
+  ok("registra las excepciones sin capturar antes de morir", /process\.on\(\s*["']uncaughtException["']/.test(idx));
+  ok("ambos escriben la TRAZA, no solo un mensaje", /err\.stack/.test(idx));
+  ok("distingue SIGTERM (cierre ordenado) de una caída", /process\.on\(\s*["']SIGTERM["']/.test(idx));
+  ok("tras una excepción NO sigue sirviendo (sale con código 1)", /uncaughtException[\s\S]{0,200}process\.exit\(1\)/.test(idx));
+}
+
 console.log("\nRESULTADO límites: " + pass + " ✓ / " + fail + " ✗");
 process.exit(fail ? 1 : 0);

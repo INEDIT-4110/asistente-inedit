@@ -12,6 +12,47 @@ const asistenteRouter = require("./routes/asistente");
 const usoRouter = require("./routes/uso");
 const { router: saludRouter, anotarLlamadaIA } = require("./routes/salud");
 
+/* ============================================================================
+   QUE EL SERVIDOR NUNCA MUERA MUDO.
+   ----------------------------------------------------------------------------
+   Esto existe por un caso REAL: durante el examen del catálogo de 728 productos,
+   el proceso se cayó a mitad de un lote y nodemon solo dijo «app crashed», sin
+   traza. Los datos sobrevivieron (el estado del lote es persistente y cuadró
+   200 = 200), pero la CAUSA no se pudo diagnosticar porque no quedó registro de
+   nada. Un fallo que no deja rastro se repite.
+
+   Las dos redes, y por qué se comportan distinto:
+
+   · `unhandledRejection` — una promesa que nadie capturó. Desde Node 15 esto
+     MATA el proceso por defecto. Aquí se registra con su traza y se deja morir:
+     que siga vivo con una operación a medias es peor que reiniciar limpio
+     (Railway lo levanta solo).
+   · `uncaughtException` — el proceso queda en estado desconocido. Se registra y
+     se sale con código 1, a propósito: NO se intenta seguir sirviendo. Un
+     servidor que sigue atendiendo tras una excepción no capturada puede
+     responder cosas incoherentes, y este servidor escribe catálogos.
+
+   Lo que NO hacen: tragarse el error. Solo garantizan que quede escrito antes.
+   ============================================================================ */
+function registrarMuerte(tipo, err) {
+  const detalle = err && err.stack ? err.stack : String(err);
+  console.error("[INEDIT] " + tipo + " — el servidor va a terminar. Traza:\n" + detalle);
+}
+process.on("unhandledRejection", (razon) => {
+  registrarMuerte("PROMESA SIN CAPTURAR (unhandledRejection)", razon);
+  process.exit(1);
+});
+process.on("uncaughtException", (err) => {
+  registrarMuerte("EXCEPCIÓN SIN CAPTURAR (uncaughtException)", err);
+  process.exit(1);
+});
+/* SIGTERM no es un fallo: es Railway (o un Ctrl-C) pidiendo cerrar. Se distingue
+   en el log para no confundir un despliegue normal con una caída. */
+process.on("SIGTERM", () => {
+  console.log("[INEDIT] SIGTERM recibido: cierre ordenado (no es una caída).");
+  process.exit(0);
+});
+
 const app = express();
 
 /* CORRECCIÓN 4 — detectar producción por DOS señales, no una.
