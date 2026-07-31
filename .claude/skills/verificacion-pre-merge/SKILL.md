@@ -1,6 +1,6 @@
 ---
 name: verificacion-pre-merge
-description: Checklist obligatorio antes de commitear, subir o fusionar cualquier cambio del Asistente INEDIT. Úsala antes de un push, antes de abrir o fusionar un PR, o cuando termines un bloque de trabajo y creas que está listo. Verifica las baterías de pruebas (hoy nueve: validador, paridad, calculadora, clasificación, papelera, inventario, importación, identidad, modelos), la neutralidad ERP y que ningún secreto se cuele al repo. Si algo falla, NO se sube: se arregla primero.
+description: Checklist obligatorio antes de commitear, subir o fusionar cualquier cambio del Asistente INEDIT. Úsala antes de un push, antes de abrir o fusionar un PR, o cuando termines un bloque de trabajo y creas que está listo. Verifica las baterías de pruebas (hoy diez: validador, paridad, calculadora, clasificación, papelera, inventario, importación, identidad, modelos, límites), la neutralidad ERP y que ningún secreto se cuele al repo. Si algo falla, NO se sube: se arregla primero.
 ---
 
 # Verificación previa a fusionar
@@ -15,7 +15,7 @@ npm test && grep -ri "alegra" client/ server/ ; git status --short
 
 ## Qué debe salir
 
-**1 · Las baterías — `npm test`, código de salida 0** (hoy nueve; la lista crece por fase)
+**1 · Las baterías — `npm test`, código de salida 0** (hoy diez; la lista crece por fase)
 
 | Batería | Esperado | Qué protege |
 |---|---|---|
@@ -28,6 +28,7 @@ npm test && grep -ri "alegra" client/ server/ ; git status --short
 | `test_importacion.js` | **≥26 ✓ / 0 ✗** | Importación (faltaDiferenciador por precio distinto, tope por tanda) |
 | `test_identidad.js` | **≥25 ✓ / 0 ✗** | Identidad (tokens fantasma + contraste WCAG recalculado) |
 | `test_modelos.js` | **≥20 ✓ / 0 ✗** | Modo de trabajo (perfil→modelo; el lote ignora el perfil) |
+| `test_limites.js` | **≥30 ✓ / 0 ✗** | Límite de peticiones (corta el bucle, no el lote) + guardas del arranque del servidor |
 
 Los conteos exactos suben cuando se añaden casos; lo que no se negocia es **0 ✗** en todas. Cada módulo `lib/` nuevo estrena su batería y se suma aquí (convención desde la 4c).
 

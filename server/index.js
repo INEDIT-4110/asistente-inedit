@@ -68,6 +68,21 @@ app.use(express.json({ limit: "2mb" }));
 
 // Sesión firmada en la propia cookie (sin store -> sobrevive a los redeploys).
 const secret = process.env.SESSION_SECRET;
+
+/* FALLA CERRADO SIN SECRETO DE SESIÓN.
+   Abajo hay un valor de reserva («dev-inseguro-cambia-esto») para que arrancar en
+   local no exija configurar nada. Ese valor está ESCRITO EN EL REPOSITORIO, así
+   que en producción no es un secreto: quien lea el código podría FIRMAR SUS
+   PROPIAS COOKIES de sesión y entrar sin la contraseña.
+   Hoy Railway tiene SESSION_SECRET puesto (verificado), pero depender de eso es
+   depender de que nadie despliegue un entorno nuevo sin configurarlo — y ese
+   fallo sería SILENCIOSO. Por eso, en producción, sin secreto no se arranca. */
+if (enProduccion && !secret) {
+  console.error("[INEDIT] FALTA SESSION_SECRET en producción. El servidor NO arranca: "
+    + "sin él las cookies de sesión se firmarían con un valor que está en el repositorio, "
+    + "y cualquiera podría falsificar una sesión. Configura SESSION_SECRET en las variables del servicio.");
+  process.exit(1);
+}
 if (!secret) {
   console.warn("[INEDIT] Aviso: falta SESSION_SECRET. Usa una cadena larga y aleatoria en producción.");
 }

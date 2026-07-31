@@ -128,6 +128,12 @@ console.log("— EL SERVIDOR NO PUEDE MORIR MUDO (guarda) —");
   ok("ambos escriben la TRAZA, no solo un mensaje", /err\.stack/.test(idx));
   ok("distingue SIGTERM (cierre ordenado) de una caída", /process\.on\(\s*["']SIGTERM["']/.test(idx));
   ok("tras una excepción NO sigue sirviendo (sale con código 1)", /uncaughtException[\s\S]{0,200}process\.exit\(1\)/.test(idx));
+
+  /* SECRETO DE SESIÓN. El valor de reserva está ESCRITO EN EL REPOSITORIO: en
+     producción no es un secreto, y con él cualquiera podría firmar sus propias
+     cookies y entrar sin la contraseña. En producción se falla cerrado. */
+  ok("en producción se NIEGA a arrancar sin SESSION_SECRET", /enProduccion\s*&&\s*!secret[\s\S]{0,400}process\.exit\(1\)/.test(idx));
+  ok("el valor de reserva sigue existiendo solo para desarrollo local", /dev-inseguro-cambia-esto/.test(idx));
 }
 
 console.log("\nRESULTADO límites: " + pass + " ✓ / " + fail + " ✗");

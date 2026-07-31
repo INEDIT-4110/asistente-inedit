@@ -11,9 +11,9 @@ CLAUDE.md                 ← este archivo (raíz, en MAYÚSCULAS)
 package.json · .gitignore · .env.example · README.md
 validador_v6.js · test_validador.js        ← el estándar ejecutable (no se tocan)
 calculadora_margen.js · test_calculadora.js ← el motor de precio (no se tocan)
-test_paridad.js · test_clasificacion.js · test_papelera.js · test_inventario.js · test_importacion.js · test_identidad.js · test_modelos.js  ← baterías que sí crecen por fase
+test_paridad.js · test_clasificacion.js · test_papelera.js · test_inventario.js · test_importacion.js · test_identidad.js · test_modelos.js · test_limites.js  ← baterías que sí crecen por fase
 client/src/App.jsx · client/src/lib/       ← la app React. lib/: storage · asistente · planes · prevuelo · plantillas · producto · precio · clasificacion · lote · papelera · inventario
-server/index.js · server/db.js · server/planes.js · server/techo.js · server/modelos.js · server/routes/  ← routes: auth · kv · asistente · uso
+server/index.js · server/db.js · server/planes.js · server/techo.js · server/modelos.js · server/limites.js · server/routes/  ← routes: auth · kv · asistente · uso · salud
 docs/                                      ← documentación (ARRANQUE, SISTEMA_MAESTRO, ESPECIFICACION_CALCULADORA, registros/)
 .claude/skills/ · .claude/commands/        ← herramientas del equipo (SÍ van a git)
 ```
@@ -30,7 +30,7 @@ docs/                                      ← documentación (ARRANQUE, SISTEMA
 ## Reglas permanentes (NO se rompen)
 - **Español** en todo (código, comentarios, UI, documentos).
 - **ERP-neutral:** en el código y los documentos del sistema nunca se nombra la plataforma contable; siempre se dice "ERP". El `grep -ri` del nombre de esa plataforma sobre `client/` y `server/` debe dar **0**.
-- **No romper el validador:** `node test_validador.js` = **36 ✓ / 0 ✗**. No se modifica `validador_v6.js` ni `test_validador.js`.
+- **No romper el validador:** `node test_validador.js` = **42 ✓ / 0 ✗** (eran 36 hasta IN-05-07). `validador_v6.js` y `test_validador.js` siguen **congelados**: no se tocan dentro de otro trabajo, nunca de refilón. Se abren **solo** con autorización explícita del dueño, y entonces el cambio es **aditivo** (nunca deja de reconocer lo que ya reconocía, porque hay referencias reales en producción), se muestra el **diff y el MD5 antes/después**, se añade al menos un **caso dorado negativo** (que lo mal formado siga rechazado), y se corre `test_paridad.js` **explícitamente** para confirmar que el gemelo inline de `App.jsx` no divergió. Ocurrió una vez: el número mixto `2_1/2` (IN-05-07), 2026-07-30.
 - **No tocar la lógica del estándar** (Ñ conservada en la referencia, valores sin unidad, Kelvin a 2 dígitos, rango con `/`, sinónimos, diccionario, orden del nombre). El despliegue **envuelve** la app; no reescribe el estándar.
 - **Secretos solo en variables de Railway**, nunca en el repo. `.env` va en `.gitignore`; verificar con `git status` que nunca aparezca.
 - **Una sola fuente de verdad:** tras el port, el asistente vive **solo** en `client/src/App.jsx`. No mantener copias paralelas del mismo código.
