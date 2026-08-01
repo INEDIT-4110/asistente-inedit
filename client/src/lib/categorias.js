@@ -136,6 +136,29 @@ export function resolverPropuesta(grupo, decision, valor) {
   };
 }
 
+/* ----------------------------------------------------------------------------
+   ABREVIATURAS YA FIJADAS, en el formato que espera el prompt (IN-05-05).
+   Vive aquí y no en App.jsx para poder probarlo sin React: la regla es «misma
+   palabra, misma abreviatura», y lo que se le envía al modelo son SOLO las
+   palabras que hoy tienen UNA sola abreviatura en uso. Las que ya divergieron
+   no se refuerzan: reforzar una de las dos sería elegir por el dueño.
+---------------------------------------------------------------------------- */
+export function abreviaturasFijadas(catalogo, mapaDe, tope = 40) {
+  const m = new Map();
+  for (const p of (catalogo || [])) {
+    for (const { palabra, abrev } of (mapaDe(p) || [])) {
+      if (!m.has(palabra)) m.set(palabra, new Set());
+      m.get(palabra).add(abrev);
+    }
+  }
+  const fijas = [];
+  for (const [pal, set] of m) {
+    if (set.size === 1 && pal.length >= 4) fijas.push([...set][0] + " = " + pal);
+    if (fijas.length >= tope) break;
+  }
+  return fijas;
+}
+
 /* Añade una categoría a la lista de aprobadas sin duplicar (plegando acentos). */
 export function conAprobada(aprobadas, categoria) {
   const lista = Array.isArray(aprobadas) ? aprobadas.slice() : [];

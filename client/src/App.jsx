@@ -9,7 +9,7 @@ import { storage, usoDeHoy, reserva, inventario as invApi } from "./lib/storage.
 import * as Lote from "./lib/lote.js";
 import { claveProducto, PREFIJO_PRODUCTOS, guardarProducto } from "./lib/producto.js";
 import * as Precio from "./lib/precio.js";
-import { auditarClasificacion, categoriasSimilares, familiasSimilares, categoriaGemelaExistente, categoriasGemelasDelCatalogo, sonGemelas, abreviaturasPorMarca, marcasInconsistentes } from "./lib/clasificacion.js";
+import { auditarClasificacion, categoriasSimilares, familiasSimilares, categoriaGemelaExistente, categoriasGemelasDelCatalogo, sonGemelas, abreviaturasPorMarca, marcasInconsistentes, mapaPalabraAbreviatura } from "./lib/clasificacion.js";
 import * as Papelera from "./lib/papelera.js";
 import * as Cat from "./lib/categorias.js";
 import * as Inventario from "./lib/inventario.js";
@@ -358,6 +358,13 @@ function conocimientoNegocio(catalogo, ap, precios) {
   }
   if (abrevMarca.length) {
     k += "\n- Abreviaturas de MARCA ya fijadas en este negocio (USA EXACTAMENTE ESTAS, no inventes otra para la misma marca): " + abrevMarca.join(" · ");
+  }
+
+  /* Lo mismo para las PALABRAS DEL PRODUCTO: IN-05-05 no habla solo de marcas.
+     Caso real medido: BUJE quedó como BU y como BJ, SOLDAR como SD y como SO. */
+  const abrevPalabra = Cat.abreviaturasFijadas(catalogo, mapaPalabraAbreviatura);
+  if (abrevPalabra.length) {
+    k += "\n- Abreviaturas de PALABRA ya fijadas (misma palabra, misma abreviatura, IN-05-05 — reutilízalas tal cual): " + abrevPalabra.join(" · ");
   }
   return k;
 }

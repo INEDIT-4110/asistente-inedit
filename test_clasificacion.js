@@ -175,6 +175,40 @@
     ok("el mapa da una sola abreviatura por marca coherente", mapa.get("TRUPER").size === 1 && [...mapa.get("TRUPER")][0] === "TR");
   }
 
+  console.log("— IN-05-05 EN LA PALABRA DEL PRODUCTO, no solo la marca —");
+  {
+    /* CASO DORADO REAL de la corrida: el mismo buje quedó como BU y como BJ, y
+       SOLDAR como SD y como SO. Igual de grave que el de marca: dos referencias
+       válidas por separado para el mismo producto. */
+    const dos = [
+      { nombre: "BUJE PVC PRESIÓN SOLDAR PAVCO 2x1 1/2", referencia: "BU-PVC-PR-SD-PV-2_1/2", marca: "PAVCO" },
+      { nombre: "BUJE PVC PRESIÓN SOLDAR PAVCO 2X1 1/2", referencia: "BJ-PVC-PR-SO-PV-2_1/2", marca: "PAVCO" },
+    ];
+    const m0 = C.mapaPalabraAbreviatura(dos[0]).map((x) => x.abrev + "=" + x.palabra);
+    ok("alinea segmento y palabra EN ORDEN (la referencia sigue al nombre)",
+      m0.includes("BU=BUJE") && m0.includes("PR=PRESION") && m0.includes("SD=SOLDAR"), m0);
+    const inc = C.palabrasInconsistentes(dos);
+    const pal = inc.map((x) => x.palabra);
+    ok("detecta BUJE abreviado de dos formas", pal.includes("BUJE"), pal);
+    ok("detecta SOLDAR abreviado de dos formas", pal.includes("SOLDAR"), pal);
+    const buje = inc.find((x) => x.palabra === "BUJE");
+    ok("informa ambas abreviaturas y un ejemplo de cada una",
+      buje && buje.abreviaturas.length === 2 && buje.abreviaturas.every((a) => a.ejemplo && a.ejemplo.referencia), buje && buje.abreviaturas);
+
+    /* NEGATIVOS: lo coherente no debe dar señal, y un segmento que no abrevia
+       ninguna palabra (una medida, una sigla de material) no se empareja. */
+    const coh = [
+      { nombre: "BUJE PVC PRESION", referencia: "BU-PVC-PR" },
+      { nombre: "BUJE PVC SANITARIO", referencia: "BU-PVC-SN" },
+    ];
+    ok("NEGATIVO: la misma abreviatura en dos productos no es inconsistencia",
+      !C.palabrasInconsistentes(coh).some((x) => x.palabra === "BUJE"));
+    ok("NEGATIVO: palabras vacías (DE, PARA) no se emparejan",
+      !C.mapaPalabraAbreviatura({ nombre: "TUBO DE PVC PARA AGUA", referencia: "TB-PVC-AG" }).some((x) => ["DE", "PARA"].includes(x.palabra)));
+    ok("NEGATIVO: sin referencia o sin nombre no devuelve pares",
+      C.mapaPalabraAbreviatura({ nombre: "TUBO" }).length === 0 && C.mapaPalabraAbreviatura({ referencia: "TB-1" }).length === 0);
+  }
+
   console.log("\nRESULTADO: " + pass + " ✓ / " + fail + " ✗");
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("ERROR en la batería:", e); process.exit(1); });

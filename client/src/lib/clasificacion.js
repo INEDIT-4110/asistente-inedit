@@ -232,6 +232,62 @@ export function abreviaturaDeMarca(prod) {
   return null;
 }
 
+/* ----------------------------------------------------------------------------
+   IN-05-05 EN LA PALABRA DEL PRODUCTO, no solo en la marca.
+   ----------------------------------------------------------------------------
+   El mismo bug de TRUPER (TR vs TP) aparece en las palabras del nombre: BUJE
+   quedó como `BU` y como `BJ`, COPA CERDA como `CP` y como `CC`. Igual de grave:
+   dos referencias distintas para el mismo producto, ambas válidas por separado.
+
+   La alineación es POSICIONAL, no «cualquier segmento con cualquier palabra»:
+   la referencia sigue el orden del nombre (IN-05-01), así que se recorren los
+   segmentos en orden y cada uno se empareja con la siguiente palabra del nombre
+   de la que sea subsecuencia. Sin esa disciplina, un segmento de material se
+   emparejaría con una palabra cualquiera y saldrían falsos positivos —que es lo
+   que pasó al explorar el catálogo de Eléctricos a ojo.
+---------------------------------------------------------------------------- */
+const PALABRAS_IGNORADAS = new Set(["DE", "DEL", "LA", "EL", "LOS", "LAS", "CON", "PARA", "Y", "EN", "A", "X", "POR", "SIN"]);
+
+export function mapaPalabraAbreviatura(prod) {
+  const nombre = normaliza((prod && prod.nombre) || "");
+  const ref = String((prod && prod.referencia) || "").toUpperCase();
+  if (!nombre || !ref) return [];
+  const palabras = nombre.split(/[^A-ZÑ]+/).filter((w) => w.length >= 3 && !PALABRAS_IGNORADAS.has(w));
+  const segs = ref.split("-").map((s) => s.replace(/[^A-ZÑ]/g, "")).filter((s) => s.length >= 2 && s.length <= 4);
+  const pares = [];
+  let iPal = 0;
+  for (const seg of segs) {
+    /* Avanza por el nombre hasta encontrar la palabra que este segmento abrevia.
+       Si no la encuentra, el segmento no es una abreviatura de palabra (será una
+       medida, un material en sigla, etc.) y se omite sin consumir palabras. */
+    for (let k = iPal; k < palabras.length; k++) {
+      if (esSubsecuencia(seg, palabras[k])) { pares.push({ palabra: palabras[k], abrev: seg }); iPal = k + 1; break; }
+    }
+  }
+  return pares;
+}
+
+/* Palabras del nombre abreviadas de MÁS DE UNA forma en el catálogo. */
+export function palabrasInconsistentes(catalogo, minProductos = 2) {
+  const mapa = new Map();   // palabra -> Map(abrev -> [productos])
+  for (const p of (catalogo || [])) {
+    for (const { palabra, abrev } of mapaPalabraAbreviatura(p)) {
+      if (!mapa.has(palabra)) mapa.set(palabra, new Map());
+      const m = mapa.get(palabra);
+      if (!m.has(abrev)) m.set(abrev, []);
+      m.get(abrev).push({ nombre: p.nombre, referencia: p.referencia });
+    }
+  }
+  const out = [];
+  for (const [palabra, m] of mapa) {
+    if (m.size < 2) continue;
+    const total = [...m.values()].reduce((s, l) => s + l.length, 0);
+    if (total < minProductos) continue;
+    out.push({ palabra, abreviaturas: [...m.entries()].map(([a, l]) => ({ abrev: a, n: l.length, ejemplo: l[0] })).sort((x, y) => y.n - x.n), total });
+  }
+  return out.sort((a, b) => b.total - a.total);
+}
+
 /* marca -> abreviaturas encontradas en el catálogo (Map de marca a Set). */
 export function abreviaturasPorMarca(catalogo) {
   const mapa = new Map();
