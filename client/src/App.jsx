@@ -1100,8 +1100,30 @@ export default function App({ onSalir }) {
        ENTRA otra en su lugar con la pregunta del diferenciador: la línea nunca
        desaparece, solo cambia de pregunta. */
     const delGrupo = new Set(grupo.items);
-    setLote((prev) => ({ ...prev, resultados: { ...prev.resultados,
-      pendientes: [...(prev.resultados.pendientes || []).filter((p) => !delGrupo.has(p)), ...aDiferenciar] } }));
+    const nuevasPend = [...(lote.resultados.pendientes || []).filter((p) => !delGrupo.has(p)), ...aDiferenciar];
+    setLote((prev) => ({ ...prev, resultados: { ...prev.resultados, pendientes: nuevasPend } }));
+    /* PERSISTIR la resolución. Sin esto solo cambiaba el estado de React: al
+       recargar, las categorías ya aprobadas volvían a aparecer como propuestas
+       y aprobarlas otra vez chocaría contra los productos ya guardados. La
+       decisión del dueño tiene que sobrevivir a una recarga igual que el
+       vocabulario y los productos. Aislado: si falla, lo aprobado y lo guardado
+       siguen firmes; solo habría que descartar propuestas repetidas. */
+    try {
+      const g = await storage.get(Lote.claveEstado(wsId));
+      const est = g && g.value ? JSON.parse(g.value) : null;
+      if (est) {
+        const claves = new Set(grupo.items.map((p) => String(p.i) + "|" + String(p.linea)));
+        est.pendientes = (est.pendientes || []).filter((p) => !claves.has(String(p.i) + "|" + String(p.linea)));
+        for (const d of aDiferenciar) est.pendientes.push(d);
+        /* Los que SÍ se guardaron pasan a `hechas`: si no, al retomar el lote
+           se volverían a procesar y se volverían a cobrar. */
+        for (const it of r.productos) {
+          const seGuardo = guardados.some((x) => x.nombre === it.producto.nombre);
+          if (seGuardo && typeof it.i === "number" && !est.hechas.includes(it.i)) est.hechas.push(it.i);
+        }
+        await storage.set(Lote.claveEstado(wsId), JSON.stringify(est));
+      }
+    } catch (e) { console.warn("[INEDIT] No se pudo persistir la resolución de categorías:", e && e.message); }
     const verbo = decision === "fusionar" ? "Fusionada con" : decision === "renombrar" ? "Aprobada como" : "Aprobada";
     setAviso({ tipo: (fallos.length || aDiferenciar.length) ? "avisar" : "ok",
       texto: verbo + " «" + r.categoria + "»: " + guardados.length + " producto(s) guardado(s)."
