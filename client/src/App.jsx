@@ -1620,11 +1620,34 @@ export default function App({ onSalir }) {
         .catch((e) => console.warn("[INEDIT] No se pudo renovar la reserva del lote:", e && e.message));
     }, Lote.LATIDO_MS);
   }
+  /* Fallos SEGUIDOS al guardar el progreso. Se cuenta en una ref y no en estado
+     para no re-renderizar en cada línea del lote. */
+  const fallosProgresoRef = useRef(0);
   async function guardarProgreso(wsIdDestino, estado) {
     // Aislado: el progreso es una comodidad para retomar, no la verdad. La
     // verdad son los productos ya escritos en el catálogo.
-    try { await storage.set(Lote.claveEstado(wsIdDestino), JSON.stringify(estado)); }
-    catch (e) { console.warn("[INEDIT] No se pudo guardar el progreso del lote:", e && e.message); }
+    try {
+      await storage.set(Lote.claveEstado(wsIdDestino), JSON.stringify(estado));
+      fallosProgresoRef.current = 0;
+    } catch (e) {
+      console.warn("[INEDIT] No se pudo guardar el progreso del lote:", e && e.message);
+      /* PERO EL SILENCIO NO VALE. Aislar el fallo es correcto: la escritura de
+         productos no debe caerse porque el progreso no se guarde. Lo que no es
+         correcto es que el dueño no se entere. Medido con las 728: el guardado
+         del progreso empezó a fallar en la línea 55 y siguió fallando hasta el
+         final; la barra marcaba 177/724 y la base solo tenía 55. Los productos
+         GUARDADOS estaban a salvo —esos van a su propia clave—, pero las
+         PENDIENTES solo viven aquí: cerrar la pestaña habría tirado a la basura
+         más de cien líneas ya pagadas, sin un solo aviso.
+         Se avisa UNA vez, al tercer fallo seguido, y no se repite: un aviso por
+         línea sería ruido y taparía el resto. */
+      fallosProgresoRef.current++;
+      if (fallosProgresoRef.current === 3) {
+        setAviso({ tipo: "err", texto: "El progreso del lote no se está guardando (la base rechaza la escritura). "
+          + "Los productos ya guardados están a salvo, pero las líneas pendientes de respuesta se perderían si cierras esta pestaña. "
+          + "Resuélvelas o descarga el reporte antes de cerrar." });
+      }
+    }
   }
   async function soltarLote(wsIdDestino) {
     pararLatido();
@@ -2003,7 +2026,10 @@ export default function App({ onSalir }) {
              modelo declaró y la categoría del producto (las dos hacen la clave).
              Sin esto la resolución masiva vuelve a agrupar por texto y no agrupa. */
           const p = { linea, pregunta: r.mensaje || "Necesito un dato más.", opciones: Array.isArray(r.opciones) ? r.opciones : [], resp: r,
-            dimensionFaltante: String(r.dimensionFaltante || "").trim(),
+            /* Normalizada contra el vocabulario CERRADO: el prompt lo exige, pero
+               exigirlo no es garantizarlo (en las 728 llegó un `diferenciador` a
+               medias y 10 sin declarar). Ver Lote.dimensionNormalizada. */
+            dimensionFaltante: Lote.dimensionNormalizada(r.dimensionFaltante),
             categoria: String((r.producto && r.producto.categoria) || ((estado.datosFila || [])[i] || {}).categoria || "").trim() };
           res.pendientes.push(p);
           // Ya se pagó la llamada: la pregunta se conserva para resolverla, no

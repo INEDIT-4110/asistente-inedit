@@ -19,6 +19,24 @@ function rechazarPrefijo(res) {
   return res.status(403).json({ error: "Prefijo no permitido para esta sesión." });
 }
 
+/* ---------------------------------------------------------------------------
+   UN 500 NO PUEDE SER MUDO.
+   Los `catch` devolvían «No se pudo guardar.» sin dejar rastro de POR QUÉ. Al
+   importar 728 productos, el guardado del progreso empezó a fallar y ni el
+   navegador ni el servidor decían nada: hizo falta montar un receptor aparte
+   para descubrir que Postgres respondía 22P05 (un carácter sin equivalente en
+   la codificación de la base). Con esta línea, ese diagnóstico está en el
+   registro del servidor desde el primer fallo.
+   Se registra el CÓDIGO, el mensaje y la clave — nunca el valor: el contenido
+   es dato del negocio y no tiene por qué acabar en un log.
+--------------------------------------------------------------------------- */
+function fallo(res, e, donde, mensaje, clave) {
+  console.error("[INEDIT] " + donde + " falló"
+    + (clave ? " (clave " + clave + ")" : "")
+    + ": " + (e && e.code ? e.code + " " : "") + (e && e.message ? e.message : e));
+  return res.status(500).json({ error: mensaje });
+}
+
 /* Almacén clave-valor sobre Postgres (JSONB). Rutas protegidas por sesión
    (se monta detrás de requireSession en index.js). Espeja la interfaz que
    usaba window.storage en el artefacto. */
@@ -55,7 +73,7 @@ router.get("/", async (req, res) => {
     return res.status(400).json({ error: "Indica 'key' o 'prefix'." });
   } catch (e) {
     if (esTransitorio(e)) return res.status(503).json({ error: "La base de datos está despertando. Reintenta en unos segundos." });
-    return res.status(500).json({ error: "Error de almacenamiento." });
+    return fallo(res, e, "lectura de kv", "Error de almacenamiento.", req.query && (req.query.key || req.query.prefix));
   }
 });
 
@@ -75,7 +93,7 @@ router.post("/", async (req, res) => {
     return res.json({ ok: true });
   } catch (e) {
     if (esTransitorio(e)) return res.status(503).json({ error: "La base de datos está despertando. Tu cambio no se guardó; reintenta en unos segundos." });
-    return res.status(500).json({ error: "No se pudo guardar." });
+    return fallo(res, e, "escritura de kv", "No se pudo guardar.", req.body && req.body.key);
   }
 });
 
@@ -102,7 +120,7 @@ router.post("/merge", async (req, res) => {
     return res.json({ ok: true, value: rows.length ? rows[0].v : parsed });
   } catch (e) {
     if (esTransitorio(e)) return res.status(503).json({ error: "La base de datos está despertando. Reintenta en unos segundos." });
-    return res.status(500).json({ error: "No se pudo combinar." });
+    return fallo(res, e, "combinacion de kv", "No se pudo combinar.", req.body && req.body.key);
   }
 });
 
@@ -139,7 +157,7 @@ router.post("/count", async (req, res) => {
     return res.json({ counts });
   } catch (e) {
     if (esTransitorio(e)) return res.status(503).json({ error: "La base de datos está despertando. Reintenta en unos segundos." });
-    return res.status(500).json({ error: "No se pudo contar." });
+    return fallo(res, e, "conteo por prefijos", "No se pudo contar.");
   }
 });
 
@@ -191,7 +209,7 @@ router.post("/reclamar", async (req, res) => {
     return res.status(409).json({ ganado: false, ...datosDelReclamo(r.valor) });
   } catch (e) {
     if (esTransitorio(e)) return res.status(503).json({ error: "La base de datos está despertando. No se pudo reservar el lote; reintenta en unos segundos." });
-    return res.status(500).json({ error: "No se pudo reservar el lote." });
+    return fallo(res, e, "reserva del lote", "No se pudo reservar el lote.", req.body && req.body.key);
   }
 });
 
@@ -208,7 +226,7 @@ router.post("/renovar", async (req, res) => {
     return res.status(409).json({ renovado: false });
   } catch (e) {
     if (esTransitorio(e)) return res.status(503).json({ error: "No se pudo renovar la reserva." });
-    return res.status(500).json({ error: "No se pudo renovar la reserva." });
+    return fallo(res, e, "renovacion de la reserva", "No se pudo renovar la reserva.", req.body && req.body.key);
   }
 });
 
@@ -222,7 +240,7 @@ router.post("/liberar", async (req, res) => {
     return res.json({ liberado: r.liberado });
   } catch (e) {
     if (esTransitorio(e)) return res.status(503).json({ error: "No se pudo liberar la reserva." });
-    return res.status(500).json({ error: "No se pudo liberar la reserva." });
+    return fallo(res, e, "liberacion de la reserva", "No se pudo liberar la reserva.", req.body && req.body.key);
   }
 });
 
@@ -249,7 +267,7 @@ router.post("/inventario", async (req, res) => {
     return res.json({ ok: true, anterior: r.anterior, nuevo: r.nuevo });
   } catch (e) {
     if (esTransitorio(e)) return res.status(503).json({ error: "La base de datos está despertando. El inventario no cambió; reintenta." });
-    return res.status(500).json({ error: "No se pudo actualizar el inventario." });
+    return fallo(res, e, "ajuste de inventario", "No se pudo actualizar el inventario.", req.body && req.body.key);
   }
 });
 
@@ -262,7 +280,7 @@ router.delete("/", async (req, res) => {
     return res.json({ ok: true });
   } catch (e) {
     if (esTransitorio(e)) return res.status(503).json({ error: "La base de datos está despertando. Reintenta en unos segundos." });
-    return res.status(500).json({ error: "No se pudo eliminar." });
+    return fallo(res, e, "borrado de kv", "No se pudo eliminar.", req.query && req.query.key);
   }
 });
 

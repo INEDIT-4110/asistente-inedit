@@ -221,6 +221,34 @@
     ok("los grupos vienen ordenados de mayor a menor", g2[0].items.length >= g2[1].items.length);
   }
 
+  /* --------------------------------------------------------------------------
+     VOCABULARIO CERRADO DE `dimensionFaltante`.
+     RULE_BASE se lo exige al modelo; el cliente no lo comprobaba. En las 728 de
+     Ferretería llegaron 1 `diferenciador` (a medias) y 10 sin declarar, y las 11
+     cayeron al agrupamiento por texto — el que no agrupa.
+  -------------------------------------------------------------------------- */
+  {
+    const n = L.dimensionNormalizada;
+    ok("deja pasar las del vocabulario", n("material") === "material" && n("uso") === "uso");
+    ok("tolera mayúsculas, espacios y acentos", n("  MEDIDA ") === "medida" && n("categoría gemela") === "categoria_gemela");
+    ok("completa la etiqueta a medias cuando NO hay ambigüedad",
+      n("diferenciador") === "diferenciador_nombre_repetido");
+    ok("NO adivina cuando el prefijo encaja en dos (categoria_*)", n("categoria") === "");
+    ok("una etiqueta inventada no entra al vocabulario", n("color") === "" && n("precio") === "");
+    ok("vacío o ausente sigue siendo vacío", n("") === "" && n(null) === "" && n(undefined) === "");
+    ok("todas las del vocabulario se normalizan a sí mismas",
+      L.DIMENSIONES.every((d) => n(d) === d), L.DIMENSIONES.length);
+
+    /* El efecto real: dos pendientes de la misma categoría, una con la etiqueta
+       completa y otra a medias, tienen que caer en UN grupo, no en dos. */
+    const mixto = [
+      { linea: "A", pregunta: "distinta prosa 1", dimensionFaltante: "diferenciador_nombre_repetido", categoria: "BROCAS" },
+      { linea: "B", pregunta: "distinta prosa 2", dimensionFaltante: "diferenciador", categoria: "BROCAS" },
+    ];
+    ok("la etiqueta a medias agrupa con la completa (antes: dos grupos)",
+      L.agruparPendientes(mixto).length === 1);
+  }
+
   console.log("\nRESULTADO importación: " + pass + " ✓ / " + fail + " ✗");
   process.exit(fail ? 1 : 0);
 })();

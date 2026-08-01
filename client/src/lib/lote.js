@@ -1,4 +1,4 @@
-import { claveComparacion } from "./prevuelo.js";
+import { claveComparacion, RE_DIACRITICOS } from "./prevuelo.js";
 
 /* ============================================================================
    LOTE RESISTENTE — lógica pura: qué falta, cómo se agrupa, qué se reporta.
@@ -117,8 +117,41 @@ export function resumenParaRetomar(estado) {
    Sin `dimensionFaltante` (respuesta vieja, o un modelo que no lo declaró) se cae
    al texto: peor agrupación, pero la pendiente NUNCA se pierde.
 ---------------------------------------------------------------------------- */
+/* ----------------------------------------------------------------------------
+   EL VOCABULARIO CERRADO HAY QUE CERRARLO DE VERDAD.
+   RULE_BASE se lo EXIGE al modelo, pero el cliente guardaba tal cual lo que
+   viniera. Medido en las 728 de Ferretería: de 699 pendientes, 1 declaró
+   `diferenciador` (la etiqueta a medias) y 10 no declararon nada. Esas 11 caían
+   al agrupamiento por texto, que es justo el que no agrupa: cada una quedaba
+   sola. Una instrucción en el prompt es una petición, no una garantía; la
+   garantía se pone aquí.
+
+   Las dos primeras las declara el MODELO; las dos últimas las pone la app al
+   retener un producto, y se aceptan igual para que pasen sin tropiezo.
+---------------------------------------------------------------------------- */
+export const DIMENSIONES = [
+  "material", "medida", "acabado", "uso", "marca", "diferenciador_nombre_repetido",
+  "categoria_nueva_propuesta", "categoria_gemela",
+];
+
+export function dimensionNormalizada(valor) {
+  const s = String(valor || "").normalize("NFD")
+    .replace(RE_DIACRITICOS, "")
+    .toLowerCase().trim()
+    .replace(/[\s-]+/g, "_");
+  if (!s) return "";
+  if (DIMENSIONES.includes(s)) return s;
+  /* Se admite la etiqueta a medias SOLO si no hay ambigüedad: `diferenciador`
+     apunta a una sola del vocabulario, así que se completa. Si un prefijo
+     encajara en dos (`categoria`), no se adivina: se devuelve "" y la pendiente
+     se agrupa por texto como hasta ahora — peor agrupación, nunca un grupo
+     equivocado, que mezclaría respuestas de dos preguntas distintas. */
+  const candidatas = DIMENSIONES.filter((d) => d.startsWith(s));
+  return candidatas.length === 1 ? candidatas[0] : "";
+}
+
 export function claveDeAgrupacion(p) {
-  const dim = claveComparacion((p && p.dimensionFaltante) || "");
+  const dim = claveComparacion(dimensionNormalizada(p && p.dimensionFaltante));
   const cat = claveComparacion((p && p.categoria) || "");
   if (dim) return "D:" + cat + "|" + dim;
   return "T:" + claveComparacion(p && p.pregunta);

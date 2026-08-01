@@ -118,6 +118,28 @@ ok("el realineo cae al PRIMER negocio de la lista guardada, no a DEFAULT_WS",
 ok("al realinear también se rehace el saludo del negocio activo",
   /nuevaConversacion\(realinear\)/.test(cargaWs));
 
+/* ----------------------------------------------------------------------------
+   LA RED DE SEGURIDAD NO PUEDE CAERSE EN SILENCIO.
+   `guardarProgreso` aísla su fallo a propósito (que no se guarde el progreso no
+   debe tumbar la escritura de productos). Pero si además no avisa, el dueño ve
+   la barra avanzar creyendo que puede cerrar la pestaña. Medido con las 728: la
+   base se quedó en 55 mientras la barra marcaba 177.
+---------------------------------------------------------------------------- */
+const guardaProg = (app.match(/async function guardarProgreso\([\s\S]*?\n  \}/) || [""])[0];
+ok("guardarProgreso avisa al dueño cuando falla varias veces seguidas",
+  /setAviso\(/.test(guardaProg) && /fallosProgresoRef/.test(guardaProg));
+ok("el contador de fallos se reinicia cuando vuelve a guardar",
+  /fallosProgresoRef\.current = 0/.test(guardaProg));
+ok("avisa UNA vez (=== 3), no en cada línea del lote",
+  /fallosProgresoRef\.current === 3/.test(guardaProg));
+
+/* Un 500 del servidor tiene que dejar rastro de su causa. */
+const kv = fs.readFileSync(__dirname + "/server/routes/kv.js", "utf8");
+ok("ningún 500 de kv responde sin registrar el error real",
+  !/return res\.status\(500\)\.json/.test(kv.replace(/function fallo[\s\S]*?\n\}/, "")));
+ok("el registro del 500 lleva el código de Postgres y NUNCA el valor guardado",
+  /e\.code/.test(kv) && !/console\.error\([^)]*jsonText/.test(kv));
+
 /* La regla que motivó separar los dos cianes. */
 ok("negro sobre cian puro pasa AA (" + r2("#000000", "#07C7E7") + ":1)", r2("#000000", "#07C7E7") >= AA);
 ok("blanco sobre cian puro NO pasa (" + r2("#FFFFFF", "#07C7E7") + ":1) — por eso el texto encima del cian es negro",
