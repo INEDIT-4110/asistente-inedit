@@ -2,8 +2,8 @@
 
 > Lo lee una sesión nueva para saber dónde quedó todo. Lo mantiene al día el comando `/mantenimiento-proyecto`. Es la verdad del momento, no un recuerdo.
 
-**Última actualización:** 2026-07-29
-**Último commit:** `0fb5fca` — Fase 7B (plan, modo de trabajo, consumo, arranque en frío)
+**Última actualización:** 2026-07-31
+**Último commit:** `c527a6b` — Compuerta de categorías verificada con dato real
 
 ## Dónde estamos
 
@@ -44,6 +44,6 @@
 
 ## Herramientas del proyecto
 
-- **Baterías (`npm test`) — nueve:** validador 36 · paridad 36 · calculadora 32 · clasificación 24 · papelera 18 · inventario 23 · importación 26 · identidad 25 · modelos 20. Cada módulo `lib/` nuevo estrena la suya.
+- **Baterías (`npm test`) — once:** validador 42 · paridad 42 · calculadora 32 · clasificación 39 · papelera 18 · inventario 23 · importación 56 · identidad 25 · modelos 20 · límites 30 · categorías 30. Cada módulo `lib/` nuevo estrena la suya.
 - **Skills (2):** `verificacion-pre-merge`, `clasificacion-inedit`. Deliberadamente pocas — el aprendizaje por fase va al Registro, no a skills nuevas. *(Nota de juicio, no de medición: el objetivo "8–12" de CLAUDE.md sigue sin alcanzarse porque pocas cosas cumplen el criterio estricto de creación; no se inventan skills para llenar el rango. Claude Code no expone conteos de disparo, así que esto es estimación.)*
 - **Comandos (4):** `/diagnostico`, `/verificar`, `/pr-borrador`, `/mantenimiento-proyecto`.

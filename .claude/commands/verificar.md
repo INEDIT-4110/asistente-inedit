@@ -1,5 +1,5 @@
 ---
-description: Las baterías (diez hoy) + neutralidad ERP + .env fuera del repo. El checklist obligatorio antes de subir nada.
+description: Las baterías (once hoy) + neutralidad ERP + .env fuera del repo. El checklist obligatorio antes de subir nada.
 allowed-tools: Bash(npm *), Bash(grep *), Bash(git *), Bash(node *)
 ---
 
@@ -29,6 +29,7 @@ git diff client/src/App.jsx | grep -E "^[+-].*(RULE_BASE|TÉRMINOS AMBIGUOS|DICC
 | `test_identidad.js` | ≥25 ✓ / 0 ✗ |
 | `test_modelos.js` | ≥20 ✓ / 0 ✗ |
 | `test_limites.js` | ≥30 ✓ / 0 ✗ |
+| `test_categorias.js` | ≥30 ✓ / 0 ✗ |
 | `npm test` (código de salida) | 0 |
 | grep de neutralidad | **0 coincidencias** |
 | `.env` rastreado | **nada** (`.env.example` sí va) |

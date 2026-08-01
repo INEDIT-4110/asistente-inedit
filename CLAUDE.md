@@ -11,8 +11,8 @@ CLAUDE.md                 ← este archivo (raíz, en MAYÚSCULAS)
 package.json · .gitignore · .env.example · README.md
 validador_v6.js · test_validador.js        ← el estándar ejecutable (no se tocan)
 calculadora_margen.js · test_calculadora.js ← el motor de precio (no se tocan)
-test_paridad.js · test_clasificacion.js · test_papelera.js · test_inventario.js · test_importacion.js · test_identidad.js · test_modelos.js · test_limites.js  ← baterías que sí crecen por fase
-client/src/App.jsx · client/src/lib/       ← la app React. lib/: storage · asistente · planes · prevuelo · plantillas · producto · precio · clasificacion · lote · papelera · inventario
+test_paridad.js · test_clasificacion.js · test_papelera.js · test_inventario.js · test_importacion.js · test_identidad.js · test_modelos.js · test_limites.js · test_categorias.js  ← baterías que sí crecen por fase
+client/src/App.jsx · client/src/lib/       ← la app React. lib/: storage · asistente · planes · prevuelo · plantillas · producto · precio · clasificacion · lote · papelera · inventario · categorias
 server/index.js · server/db.js · server/planes.js · server/techo.js · server/modelos.js · server/limites.js · server/routes/  ← routes: auth · kv · asistente · uso · salud
 docs/                                      ← documentación (ARRANQUE, SISTEMA_MAESTRO, ESPECIFICACION_CALCULADORA, registros/)
 .claude/skills/ · .claude/commands/        ← herramientas del equipo (SÍ van a git)
@@ -35,6 +35,7 @@ docs/                                      ← documentación (ARRANQUE, SISTEMA
 - **Secretos solo en variables de Railway**, nunca en el repo. `.env` va en `.gitignore`; verificar con `git status` que nunca aparezca.
 - **Una sola fuente de verdad:** tras el port, el asistente vive **solo** en `client/src/App.jsx`. No mantener copias paralelas del mismo código.
 - **Asistente congelado en V1.** Disciplina: **muestra el plan y espera el OK antes de construir**.
+- **Ninguna categoría entra sin aprobación (COMPUERTA, Partes XVI y XVIII).** Cuando el asistente propone una categoría que no existe, el producto **NO se guarda**: queda pendiente hasta que el dueño la apruebe, renombre o fusione. Vale en chat y en lote, en todos los negocios. Medido: la misma tanda corrida dos veces daba vocabularios distintos — sin compuerta el idioma del catálogo lo decide el azar.
 - **Escritura segura — "mover no puede perder".** Principio permanente con **tres sabores**, ya repetido en aprendizaje, papelera e inventario; regla para toda escritura nueva:
   1. **Mover entre dos claves:** cuando un dato se traslada (`cat:`→`trash:` al borrar, `trash:`→`cat:` al restaurar, o cualquier mover futuro), se **escribe en el destino seguro ANTES de borrar del origen**. Si el segundo paso falla, el dato queda visible en ambos lados (corregible), nunca perdido.
   2. **Efecto secundario aislado:** todo lo que ocurre DESPUÉS de una escritura exitosa (aprender, calcular precio, guardar progreso del lote, guardar borrador) va **aislado** — su fallo no puede deshacer ni negar la escritura que sí ocurrió, ni marcar como error una línea ya guardada.

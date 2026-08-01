@@ -274,4 +274,23 @@ El mismo criterio se aplicó a la comparación **contra el catálogo** (antes so
 
 ---
 
+## 22. Compuerta de aprobación de categorías (Partes XVI y XVIII)
+
+**La regla:** cuando no existe una categoría que sirva, el asistente **propone** —con familia y ejemplos— y queda **pendiente de aprobación**. Nunca se crea sola, y ningún producto se guarda bajo una categoría no aprobada. Vale en chat y en lote, en todos los negocios.
+
+**Por qué, con evidencia medida:** la **misma** tanda de 50 productos, corrida **dos veces** sobre el **mismo** archivo, produjo vocabularios distintos — `SIERRAS Y SIERRAS DE ARCO` vs `HERRAMIENTAS DE CORTE`, y `CEPILLOS Y CERDAS` vs `HERRAMIENTAS DE LIMPIEZA Y CEPILLADO`. Sin compuerta, el idioma del catálogo lo decide el azar de cada corrida. Y en la corrida de verificación el modelo propuso, **en la misma tanda**, `ARGOLLAS Y ACCESORIOS PARA CORTINA` **y** `ARGOLLAS Y ACCESORIOS DE CORTINA`.
+
+- Módulo puro `client/src/lib/categorias.js` + batería `test_categorias.js` (30 pruebas).
+- Vocabulario aprobado por negocio en `config:categorias:{negocio}`.
+- Se revisan **categorías, no productos**: 20 productos con la misma propuesta son **una** decisión. Tres salidas: **aprobar / renombrar / fusionar con una existente**.
+- Aprobar **no gasta créditos**: el producto ya viene construido dentro de la pendiente.
+- `sonGemelas` no se pierde: se convierte en la ayuda al aprobar («se parece mucho a X; si son lo mismo, fusiónala»).
+- **Verificado con corrida real:** tras procesar 50 líneas en Ferretería INEDIT, **productos en la base: 0** y 12 categorías esperando aprobación. Tras aprobar una en el negocio de prueba: catálogo **0 → 1**.
+
+**Dos bugs propios encontrados al probar** (no leyendo el código):
+1. `resolverGrupoCategoria` guardaba **sin validar** — `guardarProducto` no valida, eso es de quien llama —, así que aprobar una categoría podía escribir dos referencias iguales saltándose la unicidad (IN-05-09). Ahora valida contra el catálogo que crece, y cuando el choque es por identidad repetida la línea **no se pierde ni se marca error**: vuelve a la cola como la pregunta del diferenciador.
+2. El panel de aprobación leía de la memoria de React y **se veía vacío tras recargar** aunque las propuestas seguían guardadas: la compuerta retendría productos sin dar forma de aprobarlos. Ahora `cargarNegocio` rehidrata pendientes, guardados y errores desde el estado persistido.
+
+---
+
 *Gobernanza (Parte XVI): al integrar estos cambios al estándar (fase de partes que sigue), se documentan como normas o apéndice con fecha. El asistente queda congelado en V1 con este lote aplicado, hasta previo aviso.*
