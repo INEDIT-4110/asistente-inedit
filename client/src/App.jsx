@@ -1959,6 +1959,22 @@ export default function App({ onSalir }) {
                 console.warn("[INEDIT] No se pudo calcular el precio de esta línea:", ePrecio && ePrecio.message);
               }
             }
+          } else if (/duplicad/i.test(v.errores[0] || "")) {
+            /* CHOQUE DE IDENTIDAD = PREGUNTA, NO ERROR.
+               Que dos líneas produzcan la misma referencia significa que el
+               asistente no encontró qué las diferencia — que es exactamente el
+               caso «mismo nombre, precio distinto». Marcarlo como error deja al
+               producto fuera con un mensaje técnico; convertirlo en pregunta
+               pide el dato que falta, que es lo que el estándar quiere.
+               La misma conversión ya existía al aprobar una categoría; aquí
+               faltaba, y por eso el caso de la puntilla salía como error. */
+            const p = { linea, i, resp: r,
+              dimensionFaltante: "diferenciador_nombre_repetido",
+              categoria: String(r.producto.categoria || "").trim(),
+              pregunta: "Ya hay un producto con esta identidad en " + ws.submarca + " (" + v.errores[0]
+                + "). Si son dos productos distintos, ¿qué los diferencia (material, medida, marca)?",
+              opciones: [] };
+            res.pendientes.push(p); estado.pendientes.push(p); seguidos = 0;
           } else {
             res.errores.push({ linea, motivo: v.errores[0] }); estado.errores.push({ i, linea, motivo: v.errores[0] });
             seguidos++; ultimoMotivo = v.errores[0];
