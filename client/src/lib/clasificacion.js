@@ -118,6 +118,78 @@ export function categoriasDelgadas(catalogo, min = 2) {
    activo (cat:{wsId}:prod:), nunca el de la empresa entera. Respeta la
    separación por negocio de la Fase 1b: las categorías de Ferretería no se
    sugieren en Eléctricos. */
+/* ----------------------------------------------------------------------------
+   CATEGORÍAS GEMELAS — "cualquier persona ve que son la misma".
+   ----------------------------------------------------------------------------
+   `masParecidas` puntúa por tokens compartidos y sirve para SUGERIR. Esto es
+   otra cosa: una señal FUERTE de equivalencia, para decidir que algo NO se crea
+   sin preguntar. Se exige que las palabras con significado coincidan EXACTAMENTE
+   una vez plegadas tres cosas que no cambian el sentido en español:
+     · acentos      (ILUMINACIÓN = ILUMINACION)
+     · palabras vacías (ACCESORIOS **DE** CORTINA = ACCESORIOS **PARA** CORTINAS)
+     · plural       (CORTINA = CORTINAS, CANAL = CANALES)
+
+   Nace de un caso real: en la tanda de Ferretería el asistente creó
+   «ACCESORIOS DE CORTINA» teniendo «ACCESORIOS PARA CORTINAS» en el archivo, sin
+   preguntar. Con el score suelto eso puntuaba 1 (solo comparten ACCESORIOS) y no
+   se distinguía de un parecido cualquiera; plegando plural y vacías, los
+   conjuntos quedan idénticos y la equivalencia es inequívoca.
+
+   Deliberadamente NO usa distancia de edición: «TORNILLOS» y «TORNILLOS DE
+   FIJACIÓN» comparten raíz pero son categorías distintas, y una medida difusa
+   las uniría. Exigir igualdad del conjunto de palabras evita ese falso positivo.
+---------------------------------------------------------------------------- */
+function tokensSignificativos(s) {
+  return normaliza(s)
+    .split(/[^A-ZÑ0-9]+/)
+    .filter((t) => t.length >= 2 && !STOPWORDS.has(t))
+    .map((t) => t.replace(/(?:ES|S)$/, ""))   // plegado de plural
+    .filter(Boolean)
+    .sort();
+}
+
+export function sonGemelas(a, b) {
+  const ta = tokensSignificativos(a), tb = tokensSignificativos(b);
+  if (!ta.length || !tb.length) return false;
+  /* «Idénticas» se mide sobre la cadena CRUDA (solo mayúsculas y espacios), NO
+     sobre la normalizada: si se plegaran los acentos aquí, «ILUMINACIÓN» e
+     «ILUMINACION» se descartarían como "son la misma" y se colarían como dos
+     categorías distintas — que es exactamente el caso que hay que atrapar. */
+  const crudo = (s) => String(s || "").toUpperCase().replace(/\s+/g, " ").trim();
+  if (crudo(a) === crudo(b)) return false;   // la misma cadena: no hay nada que preguntar
+  return ta.length === tb.length && ta.every((t, i) => t === tb[i]);
+}
+
+/* La gemela YA EXISTENTE de una categoría propuesta, o null. */
+export function categoriaGemelaExistente(catalogo, propuesta) {
+  const vistas = new Set();
+  for (const p of (catalogo || [])) {
+    const c = categoriaDe(p);
+    if (!c || vistas.has(c)) continue;
+    vistas.add(c);
+    if (sonGemelas(c, propuesta)) return c;
+  }
+  return null;
+}
+
+/* BARRIDO: pares de categorías equivalentes que YA conviven en el catálogo.
+   Sirve para encontrar las que se colaron antes de que existiera esta guarda. */
+export function categoriasGemelasDelCatalogo(catalogo) {
+  const cats = [...new Set((catalogo || []).map((p) => categoriaDe(p)).filter(Boolean))];
+  const cuenta = {};
+  for (const p of (catalogo || [])) { const c = categoriaDe(p); if (c) cuenta[c] = (cuenta[c] || 0) + 1; }
+  const pares = [];
+  for (let i = 0; i < cats.length; i++) {
+    for (let j = i + 1; j < cats.length; j++) {
+      if (sonGemelas(cats[i], cats[j])) {
+        pares.push({ a: cats[i], nA: cuenta[cats[i]] || 0, b: cats[j], nB: cuenta[cats[j]] || 0 });
+      }
+    }
+  }
+  /* La que tiene MÁS productos primero: es la candidata natural a sobrevivir. */
+  return pares.sort((x, y) => (y.nA + y.nB) - (x.nA + x.nB));
+}
+
 function masParecidas(existentes, propuesta, n) {
   const objetivo = normaliza(propuesta);
   if (!objetivo) return [];

@@ -98,6 +98,49 @@
   ok("cada hallazgo trae tipo, p y detalle", todos.every((h) => h.tipo && h.p && typeof h.detalle === "string"), todos[0]);
   ok("los tipos son los esperados", todos.every((h) => ["Duplicado entre categorías", "Categoría con pocos productos"].includes(h.tipo)));
 
+  console.log("— CATEGORÍAS GEMELAS: preguntar, no crear en silencio —");
+  {
+    /* CASO DORADO REAL (tanda de Ferretería, 2026-07-31): el asistente creó
+       «ACCESORIOS DE CORTINA» teniendo «ACCESORIOS PARA CORTINAS» delante y no
+       preguntó. Cualquiera ve que son la misma. */
+    ok("el caso real: ACCESORIOS DE CORTINA ≡ ACCESORIOS PARA CORTINAS",
+      C.sonGemelas("ACCESORIOS DE CORTINA", "ACCESORIOS PARA CORTINAS"));
+    ok("solo el acento: ILUMINACIÓN ≡ ILUMINACION", C.sonGemelas("ILUMINACIÓN", "ILUMINACION"));
+    ok("solo el plural: CANAL ≡ CANALES", C.sonGemelas("CANAL", "CANALES"));
+    ok("plural en varias palabras: PANELES LED ≡ PANEL LED", C.sonGemelas("PANELES LED", "PANEL LED"));
+    ok("vacía + plural: ACCESORIOS DE TUBERIA PVC ≡ ACCESORIOS PARA TUBERIAS PVC",
+      C.sonGemelas("ACCESORIOS DE TUBERIA PVC", "ACCESORIOS PARA TUBERIAS PVC"));
+
+    /* NEGATIVOS — que la señal no se abra de más: una categoría MÁS ESPECÍFICA
+       no es gemela de la general, aunque compartan raíz. Si esto fallara, el
+       asistente fusionaría categorías legítimamente distintas. */
+    ok("NEGATIVO: TORNILLOS no es gemela de TORNILLOS DE FIJACION",
+      !C.sonGemelas("TORNILLOS", "TORNILLOS DE FIJACION"));
+    ok("NEGATIVO: LIJAS no es gemela de LIJAS Y ABRASIVOS",
+      !C.sonGemelas("LIJAS", "LIJAS Y ABRASIVOS"));
+    ok("NEGATIVO: categorías sin relación no son gemelas",
+      !C.sonGemelas("BROCAS", "ABRASIVOS Y DISCOS"));
+    ok("NEGATIVO: la misma cadena no es 'gemela' (no hay nada que preguntar)",
+      !C.sonGemelas("CORTINAS", "CORTINAS") && !C.sonGemelas("CORTINAS", "cortinas"));
+    ok("NEGATIVO: vacías no disparan", !C.sonGemelas("", "ACCESORIOS") && !C.sonGemelas("ACCESORIOS", ""));
+
+    /* La gemela YA EXISTENTE en el catálogo, que es lo que dispara la pregunta. */
+    const cat = [{ categoria: "ACCESORIOS PARA CORTINAS" }, { categoria: "BROCAS" }];
+    ok("encuentra la gemela existente en el catálogo",
+      C.categoriaGemelaExistente(cat, "ACCESORIOS DE CORTINA") === "ACCESORIOS PARA CORTINAS");
+    ok("no inventa gemela cuando no la hay", C.categoriaGemelaExistente(cat, "GRIFERIA") === null);
+
+    /* BARRIDO del catálogo ya existente: pares que se colaron antes. */
+    const conGemelas = [{ categoria: "ACCESORIOS DE CORTINA" }, { categoria: "ACCESORIOS DE CORTINA" },
+      { categoria: "ACCESORIOS PARA CORTINAS" }, { categoria: "BROCAS" }];
+    const pares = C.categoriasGemelasDelCatalogo(conGemelas);
+    ok("el barrido encuentra el par que ya convive en el catálogo", pares.length === 1, pares);
+    ok("el barrido cuenta los productos de cada lado (para decidir cuál sobrevive)",
+      pares[0] && pares[0].nA === 2 && pares[0].nB === 1, pares[0]);
+    ok("un catálogo sin gemelas devuelve lista vacía",
+      C.categoriasGemelasDelCatalogo([{ categoria: "BROCAS" }, { categoria: "GRIFERIA" }]).length === 0);
+  }
+
   console.log("\nRESULTADO: " + pass + " ✓ / " + fail + " ✗");
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("ERROR en la batería:", e); process.exit(1); });

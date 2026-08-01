@@ -9,7 +9,7 @@ import { storage, usoDeHoy, reserva, inventario as invApi } from "./lib/storage.
 import * as Lote from "./lib/lote.js";
 import { claveProducto, PREFIJO_PRODUCTOS, guardarProducto } from "./lib/producto.js";
 import * as Precio from "./lib/precio.js";
-import { auditarClasificacion, categoriasSimilares, familiasSimilares } from "./lib/clasificacion.js";
+import { auditarClasificacion, categoriasSimilares, familiasSimilares, categoriaGemelaExistente, categoriasGemelasDelCatalogo, sonGemelas } from "./lib/clasificacion.js";
 import * as Papelera from "./lib/papelera.js";
 import * as Inventario from "./lib/inventario.js";
 /* El motor de precio se importa del archivo CONGELADO de la raíz — no hay copia
@@ -300,7 +300,7 @@ function extraerJSON(text) {
 /* llamadaAPI vive ahora en ./lib/asistente.js: llama al proxy /api/asistente
    (la clave nunca sale del servidor) y envía el system en dos partes para la
    caché de prompts. */
-function conocimientoNegocio(catalogo, ap) {
+function conocimientoNegocio(catalogo, ap, precios) {
   /* Fase 6.5: se deduplican familias/categorías PLEGANDO ACENTOS (misma clave
      que el pre-vuelo). Antes solo se subían a mayúsculas: "ILUMINACIÓN" e
      "ILUMINACION" se le presentaban a la IA como DOS, y la invitaban a crear la
@@ -323,15 +323,35 @@ function conocimientoNegocio(catalogo, ap) {
   k += "\n- Sinónimos aprendidos: " + (sin.length ? sin.join(" · ") : "(aún ninguno)");
   k += "\n- Referencias ya existentes (NO repetir): " + (refs.length ? refs.join(", ") : "(catálogo vacío)");
   if (ejemplos.length) k += "\n- Últimos productos como guía de estilo: " + ejemplos.join(" | ");
+
+  /* NOMBRE + PRECIO de lo ya guardado.
+     RULE_BASE le pide al modelo que PREGUNTE cuando aparece un nombre repetido
+     con precio distinto — pero hasta aquí solo recibía nombres y referencias,
+     NUNCA precios: se le pedía detectar una diferencia que no podía ver. En la
+     tanda real de Ferretería preguntó en 2 de 4 casos y en los otros 2 generó la
+     misma referencia y chocó contra la unicidad del estándar.
+     Se envían solo los que TIENEN precio (sin precio no hay nada que comparar) y
+     se limita a 40 para no inflar la parte no cacheada del prompt. */
+  const conPrecio = [];
+  for (const p of catalogo) {
+    const reg = precios && precios[p.id];
+    if (reg && reg.precioFinal != null && p.nombre) {
+      conPrecio.push(p.nombre + " = $" + Math.round(reg.precioFinal));
+      if (conPrecio.length >= 40) break;
+    }
+  }
+  if (conPrecio.length) {
+    k += "\n- Productos ya guardados CON SU PRECIO (si te llega uno con el MISMO nombre y precio DISTINTO, no es el mismo producto: pregunta qué los diferencia): " + conPrecio.join(" · ");
+  }
   return k;
 }
-async function llamarAsistente(historial, ws, catalogo, aprendizaje, modoLote, perfil) {
+async function llamarAsistente(historial, ws, catalogo, aprendizaje, modoLote, perfil, precios) {
   // Parte ESTÁTICA del system (las reglas) -> punto de caché en el proxy.
   const systemStatic = RULE_BASE;
   // Parte DINÁMICA (negocio + conocimiento + modo): cambia por llamada; va tras el caché.
   let systemDynamic =
     "\n\nNEGOCIO ACTIVO: " + ws.submarca + " (" + (ws.tipo || "Submarca") + " de la empresa " + ws.owner + "). " + (ws.contexto || "") +
-    conocimientoNegocio(catalogo, aprendizaje);
+    conocimientoNegocio(catalogo, aprendizaje, precios);
   if (modoLote) systemDynamic += "\n\nMODO LOTE ACTIVO: estás procesando una lista. Construye el producto con los datos dados; minimiza preguntas: usa estado 'pregunta' SOLO si es imposible construir sin ese dato (ambigüedad real). Las dudas menores van en 'propuestas'.";
   const mode = modoLote ? "lote" : "interactivo";
   const texto1 = await llamadaAPI(systemStatic, systemDynamic, historial, mode, { negocio: ws.id, empresa: empresaIdDe(ws), perfil });
@@ -890,7 +910,7 @@ export default function App({ onSalir }) {
     }
 
     try {
-      const resp = await llamarAsistente(hist, ws, catalogo, aprendizaje, false, perfil);
+      const resp = await llamarAsistente(hist, ws, catalogo, aprendizaje, false, perfil, precios);
       if (!resp) {
         setChat([...cu, { from: "asistente", text: "No logré estructurar bien esa parte. ¿Me repites o precisas el dato? (La conversación sigue aquí, no se perdió nada.)", opciones: [] }]);
         setLoading(false); return;
@@ -1603,6 +1623,11 @@ export default function App({ onSalir }) {
        partía del estado de React (que no se refresca en un bucle) y la IA nunca
        veía las abreviaturas aprendidas en las líneas anteriores del mismo lote. */
     let apLote = aprendizaje;
+    /* Los precios se encadenan igual que el aprendizaje: el estado de React no se
+       refresca dentro del bucle, asi que sin esta copia el modelo nunca veria el
+       precio de las lineas anteriores de ESTE mismo lote — que es justo donde
+       aparecen los nombres repetidos con precio distinto. */
+    let precLote = { ...precios };
     const res = { ok: estado.guardados.map((g) => ({ linea: g.linea, item: g, avisos: g.avisos })),
       pendientes: [...estado.pendientes], errores: [...estado.errores] };
     let seguidos = 0, ultimoMotivo = "";
@@ -1625,8 +1650,33 @@ export default function App({ onSalir }) {
         return;
       }
       try {
-        const r = await llamarAsistente([{ role: "user", content: linea }], ws, base, apLote, true);
+        const r = await llamarAsistente([{ role: "user", content: linea }], ws, base, apLote, true, "", precLote);
         if (r && r.producto) { r.producto.nombre = limpiarNombre(r.producto.nombre); r.producto.enlace = urlSegura(r.producto.enlace); }
+        /* CATEGORÍA GEMELA — preguntar, NO crear en silencio.
+           Caso real de la tanda de Ferretería: el asistente creó «ACCESORIOS DE
+           CORTINA» teniendo «ACCESORIOS PARA CORTINAS» delante, sin preguntar.
+           Cualquier persona ve que son la misma; el chequeo de "reutilizar antes
+           de inventar" lo dejó pasar porque en lote no se pregunta por diseño.
+           Aquí se hace una excepción ACOTADA: solo cuando la equivalencia es
+           inequívoca (mismas palabras significativas plegando acentos, palabras
+           vacías y plural), y la línea se convierte en PENDIENTE con las dos
+           opciones. No cuesta una llamada extra: ya está pagada. */
+        if (r && r.estado === "ok" && r.producto && r.producto.categoria) {
+          const gemela = categoriaGemelaExistente(base, r.producto.categoria);
+          if (gemela) {
+            const p = { linea, i,
+              pregunta: "«" + r.producto.categoria + "» y «" + gemela + "» parecen la misma categoría escrita distinto. ¿Cuál usamos para este producto?",
+              opciones: [gemela, r.producto.categoria],
+              resp: r,
+              dimensionFaltante: "categoria_gemela",
+              categoria: gemela };
+            res.pendientes.push(p); estado.pendientes.push(p); seguidos = 0;
+            await guardarProgreso(wsId, estado);
+            setLote((prev) => ({ ...prev, progreso: { done: n + 1, total: tanda.length },
+              resultados: { ok: [...res.ok], pendientes: [...res.pendientes], errores: [...res.errores] } }));
+            continue;
+          }
+        }
         if (r && r.estado === "ok" && r.producto) {
           const v = validar(r.producto, base);
           if (v.ok) {
@@ -1709,6 +1759,7 @@ export default function App({ onSalir }) {
                   const pv = Precio.parsearMonto(ventaFila);
                   if (pv.ok && !pv.vacio) {
                     const pr = await guardarPrecioImportado(g.item.id, pv.valor);
+                    if (pr.guardado) precLote[g.item.id] = { idProducto: g.item.id, precioFinal: pv.valor };
                     reg.precio = pv.valor; reg.estadoPrecio = pr.guardado ? "importado" : Precio.NO_GUARDADO;
                   } else { reg.estadoPrecio = Precio.SIN_COSTO; }
                 } else if (!String(dat.precio.costoSinIva || "").trim()) {
