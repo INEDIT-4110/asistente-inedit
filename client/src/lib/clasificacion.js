@@ -190,6 +190,73 @@ export function categoriasGemelasDelCatalogo(catalogo) {
   return pares.sort((x, y) => (y.nA + y.nB) - (x.nA + x.nB));
 }
 
+/* ============================================================================
+   CONSISTENCIA DE ABREVIATURAS (IN-05-05)
+   ----------------------------------------------------------------------------
+   «Misma palabra, misma abreviatura, sin importar la categoría.» Si TRUPER es
+   TR en un producto, no puede ser TP en el siguiente: dos referencias distintas
+   para el mismo producto rompen la unicidad de identidad sin que nada avise —
+   el validador no puede detectarlo porque cada referencia es válida por
+   separado.
+
+   Caso REAL que lo destapó: la misma copa de cerda entró dos veces como
+   `CP-CD-MT-TR-1/4-3/4` y `CP-CD-MT-TP-1/4-3/4` (TRUPER abreviada de dos
+   formas). Los dos productos se guardaron como distintos y nadie avisó.
+
+   Cómo se deduce la abreviatura de la marca sin adivinar: se busca el segmento
+   de la referencia cuyas letras aparecen EN ORDEN dentro de la marca (TR ⊂
+   T-R-uper). Segmentos que no son subsecuencia de la marca se descartan, así
+   que un segmento de material o de medida no se confunde con la marca.
+   ============================================================================ */
+function esSubsecuencia(corta, larga) {
+  let i = 0;
+  for (const ch of larga) { if (ch === corta[i]) i++; if (i === corta.length) return true; }
+  return corta.length === 0;
+}
+
+/* La abreviatura que ESTE producto usó para su marca, o null. */
+export function abreviaturaDeMarca(prod) {
+  const marca = normaliza((prod && prod.marca) || "").replace(/[^A-ZÑ0-9]/g, "");
+  const ref = String((prod && prod.referencia) || "").toUpperCase();
+  if (!marca || !ref) return null;
+  for (const s of ref.split("-")) {
+    const seg = s.replace(/[^A-ZÑ]/g, "");
+    if (!seg) continue;
+    /* La marca ESCRITA COMPLETA se comprueba ANTES del filtro de longitud: una
+       marca corta (PAVCO, GOYA) puede ir entera en la referencia y pasa de 4
+       letras, así que el filtro la descartaría antes de mirarla. */
+    if (seg === marca) return seg;
+    if (seg.length < 2 || seg.length > 4) continue;
+    if (esSubsecuencia(seg, marca)) return seg;
+  }
+  return null;
+}
+
+/* marca -> abreviaturas encontradas en el catálogo (Map de marca a Set). */
+export function abreviaturasPorMarca(catalogo) {
+  const mapa = new Map();
+  for (const p of (catalogo || [])) {
+    const m = normaliza((p && p.marca) || "").trim();
+    const a = abreviaturaDeMarca(p);
+    if (!m || !a) continue;
+    if (!mapa.has(m)) mapa.set(m, new Set());
+    mapa.get(m).add(a);
+  }
+  return mapa;
+}
+
+/* Las marcas que se abreviaron de MÁS DE UNA forma: la violación de IN-05-05. */
+export function marcasInconsistentes(catalogo) {
+  const out = [];
+  for (const [marca, abrevs] of abreviaturasPorMarca(catalogo)) {
+    if (abrevs.size > 1) {
+      const productos = (catalogo || []).filter((p) => normaliza((p && p.marca) || "").trim() === marca);
+      out.push({ marca, abreviaturas: [...abrevs].sort(), productos: productos.map((p) => ({ nombre: p.nombre, referencia: p.referencia, abrev: abreviaturaDeMarca(p) })) });
+    }
+  }
+  return out.sort((a, b) => b.productos.length - a.productos.length);
+}
+
 function masParecidas(existentes, propuesta, n) {
   const objetivo = normaliza(propuesta);
   if (!objetivo) return [];

@@ -9,7 +9,7 @@ import { storage, usoDeHoy, reserva, inventario as invApi } from "./lib/storage.
 import * as Lote from "./lib/lote.js";
 import { claveProducto, PREFIJO_PRODUCTOS, guardarProducto } from "./lib/producto.js";
 import * as Precio from "./lib/precio.js";
-import { auditarClasificacion, categoriasSimilares, familiasSimilares, categoriaGemelaExistente, categoriasGemelasDelCatalogo, sonGemelas } from "./lib/clasificacion.js";
+import { auditarClasificacion, categoriasSimilares, familiasSimilares, categoriaGemelaExistente, categoriasGemelasDelCatalogo, sonGemelas, abreviaturasPorMarca, marcasInconsistentes } from "./lib/clasificacion.js";
 import * as Papelera from "./lib/papelera.js";
 import * as Cat from "./lib/categorias.js";
 import * as Inventario from "./lib/inventario.js";
@@ -343,6 +343,21 @@ function conocimientoNegocio(catalogo, ap, precios) {
   }
   if (conPrecio.length) {
     k += "\n- Productos ya guardados CON SU PRECIO (si te llega uno con el MISMO nombre y precio DISTINTO, no es el mismo producto: pregunta qué los diferencia): " + conPrecio.join(" · ");
+  }
+
+  /* ABREVIATURAS DE MARCA YA FIJADAS (IN-05-05: misma palabra, misma
+     abreviatura). Se deducen de los productos guardados, no del diccionario
+     aprendido: el aprendizaje solo captura lo que el modelo PROPONE, y si no
+     propuso nada, la línea siguiente inventaba otra abreviatura. Caso real: la
+     misma copa de cerda quedó como TR y como TP para TRUPER, y se guardó dos
+     veces como dos productos distintos sin que nada avisara. */
+  const abrevMarca = [];
+  for (const [marca, abrevs] of abreviaturasPorMarca(catalogo)) {
+    if (abrevs.size === 1) abrevMarca.push([...abrevs][0] + " = " + marca);
+    if (abrevMarca.length >= 30) break;
+  }
+  if (abrevMarca.length) {
+    k += "\n- Abreviaturas de MARCA ya fijadas en este negocio (USA EXACTAMENTE ESTAS, no inventes otra para la misma marca): " + abrevMarca.join(" · ");
   }
   return k;
 }

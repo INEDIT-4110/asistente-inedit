@@ -141,6 +141,40 @@
       C.categoriasGemelasDelCatalogo([{ categoria: "BROCAS" }, { categoria: "GRIFERIA" }]).length === 0);
   }
 
+  console.log("— IN-05-05: misma palabra, misma abreviatura —");
+  {
+    /* CASO DORADO REAL: la misma copa de cerda entró dos veces con TRUPER
+       abreviada de dos formas (TR y TP). Las dos referencias son válidas por
+       separado, así que el validador no puede verlo: se guardaron como dos
+       productos distintos y nadie avisó. */
+    const dos = [
+      { nombre: "COPA CERDA METAL TRUPER 1/4X3/4", referencia: "CP-CD-MT-TR-1/4-3/4", marca: "TRUPER" },
+      { nombre: "COPA CERDA METAL TRUPER 1/4 X 3/4", referencia: "CP-CD-MT-TP-1/4-3/4", marca: "TRUPER" },
+    ];
+    ok("deduce la abreviatura que usó cada producto", C.abreviaturaDeMarca(dos[0]) === "TR" && C.abreviaturaDeMarca(dos[1]) === "TP");
+    const inc = C.marcasInconsistentes(dos);
+    ok("detecta la marca abreviada de dos formas", inc.length === 1 && inc[0].marca === "TRUPER", inc);
+    ok("informa cuáles son las dos abreviaturas", inc[0] && inc[0].abreviaturas.join(",") === "TP,TR", inc[0] && inc[0].abreviaturas);
+    ok("lista los productos afectados para poder corregirlos", inc[0] && inc[0].productos.length === 2);
+
+    /* NEGATIVOS: coherente no debe dar señal. */
+    const coherente = [
+      { nombre: "COPA CERDA TRUPER", referencia: "CP-CD-TR", marca: "TRUPER" },
+      { nombre: "LLAVE TRUPER 1/2", referencia: "LL-TR-1/2", marca: "TRUPER" },
+    ];
+    ok("NEGATIVO: la misma abreviatura en dos productos no es inconsistencia", C.marcasInconsistentes(coherente).length === 0);
+    ok("NEGATIVO: marcas distintas con abreviaturas distintas es lo correcto",
+      C.marcasInconsistentes([{ nombre: "X TRUPER", referencia: "X-TR", marca: "TRUPER" }, { nombre: "Y PAVCO", referencia: "Y-PV", marca: "PAVCO" }]).length === 0);
+    ok("NEGATIVO: sin marca no se inventa abreviatura", C.abreviaturaDeMarca({ nombre: "TUBO", referencia: "TB-1/2" }) === null);
+    ok("NEGATIVO: un segmento que NO es subsecuencia de la marca no cuenta",
+      C.abreviaturaDeMarca({ nombre: "COPA GOYA", referencia: "CP-MT-XZ", marca: "GOYA" }) === null);
+    ok("la marca completa como segmento también vale", C.abreviaturaDeMarca({ nombre: "X PAVCO", referencia: "X-PAVCO", marca: "PAVCO" }) === "PAVCO");
+
+    /* El mapa marca -> abreviaturas alimenta el prompt para PREVENIR el caso. */
+    const mapa = C.abreviaturasPorMarca(coherente);
+    ok("el mapa da una sola abreviatura por marca coherente", mapa.get("TRUPER").size === 1 && [...mapa.get("TRUPER")][0] === "TR");
+  }
+
   console.log("\nRESULTADO: " + pass + " ✓ / " + fail + " ✗");
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error("ERROR en la batería:", e); process.exit(1); });
