@@ -626,6 +626,18 @@ export default function App({ onSalir }) {
           const faltan = arr.some((w) => !w.empresaId);
           const migrado = faltan ? arr.map((w) => (w.empresaId ? w : { ...w, empresaId: slugEmpresa(w.owner) })) : arr;
           setWorkspaces(migrado);
+          /* REALINEAR EL NEGOCIO ACTIVO. `wsId` arranca en DEFAULT_WS[0], que
+             puede NO estar en la lista guardada (se renombró o se borró). Sin
+             esto la cabecera mostraba un negocio —el primero de la lista— y
+             TODAS las lecturas y escrituras iban a otro: catálogo en blanco, y
+             un producto creado ahí quedaba guardado bajo un negocio que ya no
+             aparece. Bug propio, hallado al preparar la importación de 728. */
+          const realinear = migrado.some((w) => w.id === wsId) ? null : migrado[0];
+          setWsId((actual) => (migrado.some((w) => w.id === actual) ? actual : migrado[0].id));
+          /* El saludo se arma en el useState inicial con DEFAULT_WS[0], así que
+             al realinear seguía diciendo «Estás en Eléctricos INEDIT» dentro de
+             Ferretería. Se rehace con el negocio que de verdad quedó activo. */
+          if (realinear) nuevaConversacion(realinear);
           if (faltan) { try { await storage.set("config:workspaces", JSON.stringify(migrado)); } catch (e) {} }
           setArranque({ estado: "listo", intentos: 0 });
           return;

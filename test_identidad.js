@@ -98,6 +98,26 @@ for (const [nombre, fg, bg, min] of casos) {
   ok(nombre + ": " + m + ":1 (mín " + min + ")", m >= min, { fg, bg, medido: m });
 }
 
+/* ----------------------------------------------------------------------------
+   EL NEGOCIO QUE SE MUESTRA ES EL NEGOCIO QUE SE ESCRIBE.
+   `wsId` arranca en DEFAULT_WS[0], que puede no estar en `config:workspaces`
+   (renombrado o borrado). La cabecera usa `workspaces.find(...) || workspaces[0]`
+   y NO se cae; `wsId` sí queda apuntando a un negocio fantasma. Resultado: se ve
+   «Ferretería INEDIT» con catálogo en blanco, y lo que se cree ahí se guarda
+   bajo otro negocio, invisible. Medido con dato real: config:workspaces tenía
+   [inedit-ferreteria, prueba-desechable] y wsId valía inedit-electricos.
+---------------------------------------------------------------------------- */
+const cargaWs = (app.match(/async function cargarWorkspaces\(\)[\s\S]*?\n  \}/) || [""])[0];
+ok("cargarWorkspaces realinea wsId si no está en la lista guardada",
+  /setWsId\(/.test(cargaWs) && /some\(\s*\(?\w+\)?\s*=>\s*\w+\.id\s*===/.test(cargaWs),
+  { encontrado: /setWsId\(/.test(cargaWs) });
+ok("el realineo cae al PRIMER negocio de la lista guardada, no a DEFAULT_WS",
+  /migrado\[0\]\.id/.test(cargaWs));
+/* El saludo se arma una sola vez con DEFAULT_WS[0]: si no se rehace, la
+   conversación da la bienvenida a un negocio distinto del que se está usando. */
+ok("al realinear también se rehace el saludo del negocio activo",
+  /nuevaConversacion\(realinear\)/.test(cargaWs));
+
 /* La regla que motivó separar los dos cianes. */
 ok("negro sobre cian puro pasa AA (" + r2("#000000", "#07C7E7") + ":1)", r2("#000000", "#07C7E7") >= AA);
 ok("blanco sobre cian puro NO pasa (" + r2("#FFFFFF", "#07C7E7") + ":1) — por eso el texto encima del cian es negro",
