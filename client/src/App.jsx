@@ -11,6 +11,7 @@ import { claveProducto, PREFIJO_PRODUCTOS, guardarProducto } from "./lib/product
 import * as Precio from "./lib/precio.js";
 import { auditarClasificacion, categoriasSimilares, familiasSimilares, categoriaGemelaExistente, categoriasGemelasDelCatalogo, sonGemelas } from "./lib/clasificacion.js";
 import * as Papelera from "./lib/papelera.js";
+import * as Cat from "./lib/categorias.js";
 import * as Inventario from "./lib/inventario.js";
 /* El motor de precio se importa del archivo CONGELADO de la raíz — no hay copia
    en el cliente. Ver el alias en vite.config.js y la Parte 2 de la
@@ -535,7 +536,10 @@ export default function App({ onSalir }) {
   const [panelPlan, setPanelPlan] = useState(false);   // panel de usuario: plan y qué desbloquea
   const [buscarAbierto, setBuscarAbierto] = useState(false);
   const [buscarGlobal, setBuscarGlobal] = useState("");
-  const [guardadoOk, setGuardadoOk] = useState(0);     // pulso de "Guardado ✓" del auto-guardado
+  const [guardadoOk, setGuardadoOk] = useState(0);
+  const [catAprobadas, setCatAprobadas] = useState([]);   // vocabulario aprobado por el dueno
+  const [panelCat, setPanelCat] = useState(false);        // panel de aprobacion de categorias
+  const [propuestaChat, setPropuestaChat] = useState(null); // { categoria, familia, gemela } en el chat     // pulso de "Guardado ✓" del auto-guardado
   const [uso, setUso] = useState(null);                // { ok, usadas, techo, restantes } | { ok:false }
   const [usados, setUsados] = useState(0);             // productos creados en ESTA sesión
   const [arranque, setArranque] = useState({ estado: "cargando", intentos: 0 }); // arranque en frío
@@ -717,6 +721,15 @@ export default function App({ onSalir }) {
       const estado = g && g.value ? JSON.parse(g.value) : null;
       if (Lote.estaInacabado(estado)) setRetomar({ wsId: id, estado, resumen: Lote.resumenParaRetomar(estado) });
     } catch (e) { /* sin progreso recuperable: no es un fallo que deba molestar */ }
+
+    /* COMPUERTA DE CATEGORIAS: el vocabulario aprobado por el dueno. Sin esto,
+       cada corrida decide un idioma distinto (medido: la misma tanda dio
+       «SIERRAS Y SIERRAS DE ARCO» una vez y «HERRAMIENTAS DE CORTE» la otra). */
+    try {
+      const gc = await storage.get(Cat.claveCategorias(id));
+      const vc = gc && gc.value ? JSON.parse(gc.value) : null;
+      setCatAprobadas((vc && Array.isArray(vc.aprobadas)) ? vc.aprobadas : []);
+    } catch (e) { setCatAprobadas([]); }
 
     /* Fase 6.5: BORRADOR de la lista (texto + Excel) que quedó sin procesar antes
        de una recarga. Reemplaza lo que hubiera en pantalla, así al cambiar de
@@ -1018,6 +1031,45 @@ export default function App({ onSalir }) {
      del campo y se CONFIRMA de forma visible pero discreta ("Guardado ✓" que se
      desvanece). Sin la confirmación, el auto-guardado deja la duda de si quedó;
      con un banner grande, interrumpe. El fallo sí es ruidoso: eso hay que verlo. */
+  /* ══ APROBAR / RENOMBRAR / FUSIONAR una categoría propuesta ══
+     Nada se escribe hasta aquí: los productos venían esperando dentro de sus
+     pendientes, con el producto ya construido. Por eso resolver un grupo de 20
+     productos NO cuesta ninguna llamada nueva a la IA — solo escrituras.
+     El orden importa: primero se persiste el vocabulario (la decisión), luego
+     los productos. Si lo segundo falla, la decisión ya está tomada y no hay que
+     volver a preguntarla. */
+  async function guardarAprobadas(lista) {
+    setCatAprobadas(lista);
+    try { await storage.set(Cat.claveCategorias(wsId), JSON.stringify({ aprobadas: lista, actualizado: Date.now() })); return true; }
+    catch (e) { setAviso({ tipo: "err", texto: "No se pudo guardar el vocabulario de categorías (la base no respondió). Reintenta en unos segundos." }); return false; }
+  }
+
+  async function resolverGrupoCategoria(grupo, decision, valor) {
+    const r = Cat.resolverPropuesta(grupo, decision, valor);
+    if (!r.ok) { setAviso({ tipo: "err", texto: r.motivo }); return; }
+    if (r.aprobar) {
+      const nueva = Cat.conAprobada(catAprobadas, r.categoria);
+      if (!(await guardarAprobadas(nueva))) return;
+    }
+    /* Se guardan los productos que esperaban, con la categoría ya resuelta. */
+    let base = [...catalogo];
+    const guardados = [], fallos = [];
+    for (const it of r.productos) {
+      const g = await guardarProducto({ wsId, producto: { ...it.producto }, sufijo: it.i,
+        escribir: escribirProducto, avisosDe: advertenciasRef });
+      if (g.guardado) { guardados.push(g.item); base = [g.item, ...base]; } else fallos.push(it.linea);
+    }
+    setCatalogo(base.sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0)));
+    /* Las pendientes resueltas salen de la cola (las que fallaron se quedan). */
+    const resueltas = new Set(grupo.items.filter((_, k) => !fallos.includes(grupo.items[k].linea)));
+    setLote((prev) => ({ ...prev, resultados: { ...prev.resultados,
+      pendientes: (prev.resultados.pendientes || []).filter((p) => !resueltas.has(p)) } }));
+    const verbo = decision === "fusionar" ? "Fusionada con" : decision === "renombrar" ? "Aprobada como" : "Aprobada";
+    setAviso({ tipo: fallos.length ? "err" : "ok",
+      texto: verbo + " «" + r.categoria + "»: " + guardados.length + " producto(s) guardado(s)."
+        + (fallos.length ? " " + fallos.length + " no se pudieron guardar (la base no respondió); siguen pendientes." : "") });
+  }
+
   async function guardarCfgPrecio(nueva) {
     setCfgPrecio(nueva);
     try {
@@ -1046,6 +1098,22 @@ export default function App({ onSalir }) {
 
   async function confirmar() {
     if (!producto || !validacion || !validacion.ok) return;
+    /* ══ COMPUERTA DE CATEGORÍAS, también en el chat ══
+       La regla es del sistema, no del lote: ninguna categoría entra al
+       vocabulario sin aprobación. Aquí se resuelve EN EL MOMENTO (hay una
+       persona delante), así que en vez de dejar una pendiente se abre el panel
+       con la propuesta y el producto espera. */
+    if (producto.categoria && !Cat.categoriaAdmitida(catalogo, catAprobadas, producto.categoria)) {
+      const gem = Cat.gemelaDe(catalogo, catAprobadas, producto.categoria);
+      setPropuestaChat({ categoria: String(producto.categoria).trim(), familia: String(producto.familia || "").trim(), gemela: gem });
+      setAviso({ tipo: "avisar", texto: "«" + producto.categoria + "» no existe todavía en " + ws.submarca
+        + ". Apruébala, renómbrala o úsala junto a una existente antes de guardar."
+        + (gem ? " Ojo: se parece mucho a «" + gem + "»." : "") });
+      return;
+    }
+    /* Si existe con otra ortografía, se usa la ya fijada (no se crea variante). */
+    const equivChat = Cat.categoriaEquivalente(catalogo, catAprobadas, producto.categoria);
+    if (equivChat && equivChat !== producto.categoria) producto.categoria = equivChat;
     /* ANTES: la escritura y el aprendizaje compartían un mismo `try`. Si el
        aprendizaje lanzaba, el banner decía «No pude guardar el producto» aunque
        el producto YA estaba escrito y ya aparecía en el catálogo; además
@@ -1628,6 +1696,9 @@ export default function App({ onSalir }) {
        precio de las lineas anteriores de ESTE mismo lote — que es justo donde
        aparecen los nombres repetidos con precio distinto. */
     let precLote = { ...precios };
+    /* Vocabulario aprobado, encadenado DENTRO del lote: si el dueno aprueba una
+       categoria a mitad, las lineas siguientes ya no vuelven a preguntarla. */
+    let catAprLote = [...catAprobadas];
     const res = { ok: estado.guardados.map((g) => ({ linea: g.linea, item: g, avisos: g.avisos })),
       pendientes: [...estado.pendientes], errores: [...estado.errores] };
     let seguidos = 0, ultimoMotivo = "";
@@ -1661,21 +1732,36 @@ export default function App({ onSalir }) {
            inequívoca (mismas palabras significativas plegando acentos, palabras
            vacías y plural), y la línea se convierte en PENDIENTE con las dos
            opciones. No cuesta una llamada extra: ya está pagada. */
+        /* ══ COMPUERTA DE CATEGORÍAS (Partes XVI y XVIII) ══
+           Si la categoría que propone la IA NO existe en el catálogo ni fue
+           aprobada por el dueño, el producto NO SE GUARDA: la línea queda
+           PENDIENTE con la categoría propuesta, su familia y su producto ya
+           construido. Aprobar después no cuesta otra llamada — el producto va
+           dentro de la pendiente.
+           Esto reemplaza a la guarda de gemelas, que era un caso particular de
+           esto mismo: una gemela es una categoría no admitida, y el aviso
+           «se parece a X» viaja ahora en el grupo de propuesta. */
         if (r && r.estado === "ok" && r.producto && r.producto.categoria) {
-          const gemela = categoriaGemelaExistente(base, r.producto.categoria);
-          if (gemela) {
-            const p = { linea, i,
-              pregunta: "«" + r.producto.categoria + "» y «" + gemela + "» parecen la misma categoría escrita distinto. ¿Cuál usamos para este producto?",
-              opciones: [gemela, r.producto.categoria],
-              resp: r,
-              dimensionFaltante: "categoria_gemela",
-              categoria: gemela };
+          if (!Cat.categoriaAdmitida(base, catAprLote, r.producto.categoria)) {
+            const p = { linea, i, resp: r,
+              dimensionFaltante: "categoria_nueva_propuesta",
+              categoriaPropuesta: String(r.producto.categoria).trim(),
+              familiaPropuesta: String(r.producto.familia || "").trim(),
+              categoria: String(r.producto.categoria).trim(),
+              pregunta: "Propone la categoría «" + r.producto.categoria + "»"
+                + (r.producto.familia ? " (familia " + r.producto.familia + ")" : "")
+                + ", que no existe todavía. Queda pendiente de tu aprobación.",
+              opciones: [] };
             res.pendientes.push(p); estado.pendientes.push(p); seguidos = 0;
             await guardarProgreso(wsId, estado);
             setLote((prev) => ({ ...prev, progreso: { done: n + 1, total: tanda.length },
               resultados: { ok: [...res.ok], pendientes: [...res.pendientes], errores: [...res.errores] } }));
             continue;
           }
+          /* Si la categoría YA existe con otra ortografía (acentos), se usa la
+             fijada: no se crea una variante por una tilde. */
+          const equiv = Cat.categoriaEquivalente(base, catAprLote, r.producto.categoria);
+          if (equiv && equiv !== r.producto.categoria) r.producto.categoria = equiv;
         }
         if (r && r.estado === "ok" && r.producto) {
           const v = validar(r.producto, base);
@@ -2098,6 +2184,19 @@ export default function App({ onSalir }) {
           </span>
 
           {/* PLAN — qué tengo y qué desbloquearía el siguiente. */}
+          {(() => {
+            /* Aviso VISIBLE cuando hay categorias esperando: si la compuerta
+               retiene productos y nadie lo ve, parece que se perdieron. */
+            const nProp = Cat.agruparPropuestas(lote.resultados.pendientes || [], catalogo, catAprobadas).length;
+            if (!nProp) return null;
+            return (
+              <button onClick={() => setPanelCat(true)}
+                style={{ background: C.cyan, color: C.sobreCian, border: "none", borderRadius: 999, cursor: "pointer", fontFamily: F.sans, minHeight: 32 }}
+                className="px-2.5 py-0.5 text-xs font-bold flex items-center gap-1 in-hover">
+                <Layers size={12} />{nProp} categoría(s) por aprobar
+              </button>
+            );
+          })()}
           <button onClick={() => setPanelPlan(true)}
             style={{ background: "rgba(255,255,255,0.10)", color: C.sobreMarca, border: "1px solid rgba(255,255,255,0.30)", borderRadius: 999, cursor: "pointer", fontFamily: F.sans, minHeight: 32 }}
             className="px-2.5 py-0.5 text-xs font-semibold flex items-center gap-1 in-hover">
@@ -3326,6 +3425,70 @@ export default function App({ onSalir }) {
           </div>
         </div>
       )}
+
+      {/* ══ APROBACIÓN DE CATEGORÍAS PROPUESTAS ══
+          Se revisan CATEGORÍAS, no productos: veinte productos que proponen la
+          misma categoría son UNA decisión. Cada grupo trae lo necesario para
+          decidir sin abrir nada — cuántos esperan, con qué familia, ejemplos, y
+          el aviso de gemela si se parece a una existente. */}
+      {panelCat && (() => {
+        const grupos = Cat.agruparPropuestas(lote.resultados.pendientes || [], catalogo, catAprobadas);
+        const cats = [...new Set(catalogo.map((p) => p.categoria).filter(Boolean))].sort();
+        return (
+          <div onClick={() => setPanelCat(false)} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.62)", zIndex: 55 }} className="flex items-start justify-center p-4 pt-[6vh] in-fade">
+            <div onClick={(e) => e.stopPropagation()} style={{ background: C.sup, border: "1px solid " + C.line, borderRadius: 14, maxWidth: 720, width: "100%", maxHeight: "84vh" }} className="overflow-hidden flex flex-col">
+              <div style={{ borderBottom: "1px solid " + C.line }} className="px-4 py-2 flex items-center justify-between">
+                <span style={{ color: C.text }} className="font-semibold text-sm flex items-center gap-2">
+                  <Layers size={15} style={{ color: C.cyanD }} />Categorías propuestas ({grupos.length})
+                </span>
+                <button onClick={() => setPanelCat(false)} aria-label="Cerrar" style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", minWidth: 36, minHeight: 36 }}><X size={16} /></button>
+              </div>
+              <div className="overflow-y-auto px-4 py-3">
+                <p style={{ color: C.muted }} className="text-xs mb-3">
+                  Ninguna categoría entra al catálogo de <b style={{ color: C.text }}>{ws.submarca}</b> sin tu aprobación, y los productos que esperan
+                  no se guardan hasta entonces. Aprobar no gasta créditos: el producto ya está construido.
+                </p>
+                {!grupos.length && (
+                  <div className="py-8 text-center">
+                    <p style={{ color: C.text }} className="text-sm font-medium">No hay categorías esperando</p>
+                    <p style={{ color: C.muted }} className="text-xs mt-1">Cuando el asistente proponga una que no existe, aparecerá aquí.</p>
+                  </div>
+                )}
+                {grupos.map((g) => (
+                  <div key={g.clave} style={{ border: "1px solid " + C.line, borderRadius: 10, background: C.sup }} className="p-3 mb-3">
+                    <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                      <span style={{ color: C.text, fontFamily: F.mono }} className="font-bold text-base">{g.categoria}</span>
+                      <span style={{ color: C.muted }} className="text-xs">{g.items.length} producto(s) esperando{g.familias.length ? " · familia " + g.familias.join(" / ") : ""}</span>
+                    </div>
+                    {g.gemela && (
+                      <div style={{ background: C.amberbg, color: C.amber, border: "1px solid " + C.amber, borderRadius: 8 }} className="px-2.5 py-1.5 text-[11px] mt-2 flex items-start gap-1.5">
+                        <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+                        <span>Se parece mucho a <b>«{g.gemela}»</b>, que ya existe. ¿Seguro que quieres una nueva? Si son lo mismo, fusiónala.</span>
+                      </div>
+                    )}
+                    <div style={{ color: C.muted }} className="text-[11px] mt-2">Ejemplos: {g.ejemplos.join(" · ")}</div>
+                    <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                      <button onClick={() => resolverGrupoCategoria(g, "aprobar")} style={btn(C.green, C.sobreSenal)} className="px-3 py-1.5 text-xs font-semibold in-hover">Aprobar «{g.categoria}»</button>
+                      {g.gemela && (
+                        <button onClick={() => resolverGrupoCategoria(g, "fusionar", g.gemela)} style={btn(C.amber, C.sobreSenal)} className="px-3 py-1.5 text-xs font-semibold in-hover">Fusionar con «{g.gemela}»</button>
+                      )}
+                      <input placeholder="o renombrar a…" id={"ren-" + g.clave}
+                        style={{ border: "1px solid " + C.line, borderRadius: 8, background: C.sup, color: C.text, minHeight: 34 }} className="px-2 py-1 text-xs outline-none flex-1 min-w-[140px]" />
+                      <button onClick={() => { const v = document.getElementById("ren-" + g.clave).value; resolverGrupoCategoria(g, "renombrar", v); }}
+                        style={btn(C.sup, C.text)} className="px-3 py-1.5 text-xs font-semibold in-hover">Renombrar</button>
+                      <select onChange={(e) => { if (e.target.value) resolverGrupoCategoria(g, "fusionar", e.target.value); }}
+                        style={{ border: "1px solid " + C.line, borderRadius: 8, background: C.sup, color: C.text, minHeight: 34 }} className="px-2 py-1 text-xs outline-none">
+                        <option value="">…o fusionar con una existente</option>
+                        {cats.map((c) => <option key={c} value={c}>{c}</option>)}
+                      </select>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* PANEL DE USUARIO — el plan y qué desbloquea el siguiente.
           Solo LECTURA: cambiar de plan es administración, no un botón aquí. */}

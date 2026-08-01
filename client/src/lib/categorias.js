@@ -1,0 +1,147 @@
+import { claveComparacion } from "./prevuelo.js";
+import { sonGemelas } from "./clasificacion.js";
+
+/* ============================================================================
+   COMPUERTA DE APROBACIÓN DE CATEGORÍAS (Sistema Maestro, Partes XVI y XVIII)
+   ----------------------------------------------------------------------------
+   LA REGLA: cuando no existe una categoría que sirva, el asistente PROPONE —con
+   familia y atributos— y queda PENDIENTE DE APROBACIÓN. Nunca se crea sola, y
+   ningún producto se guarda bajo una categoría no aprobada.
+
+   POR QUÉ EXISTE, con evidencia: la MISMA tanda de 50 productos, corrida dos
+   veces sobre el mismo archivo, produjo vocabularios DISTINTOS —«SIERRAS Y
+   SIERRAS DE ARCO» una vez, «HERRAMIENTAS DE CORTE» la otra; «CEPILLOS Y
+   CERDAS» una vez, «HERRAMIENTAS DE LIMPIEZA Y CEPILLADO» la otra—. Sin
+   compuerta, el idioma del catálogo lo decide el azar de cada corrida. Con
+   compuerta, lo decide el dueño una vez y queda fijo.
+
+   Módulo PURO: sin React, sin red. Todo entra por parámetro.
+   ============================================================================ */
+
+/* Dónde viven las categorías ya aprobadas de un negocio. Una sola clave: la
+   lista es corta y se lee entera en cada carga. */
+export function claveCategorias(wsId) { return "config:categorias:" + wsId; }
+
+export const ESTADO_PENDIENTE = "pendiente";
+
+/* ----------------------------------------------------------------------------
+   ¿Esta categoría puede usarse YA, sin preguntar?
+   Sí en dos casos, y solo en esos dos:
+     1. Ya hay productos guardados con ella (existe de hecho en el catálogo).
+     2. El dueño la aprobó explícitamente (aunque aún no tenga productos).
+   La comparación pliega acentos: «ILUMINACIÓN» aprobada admite «ILUMINACION».
+---------------------------------------------------------------------------- */
+export function categoriaAdmitida(catalogo, aprobadas, categoria) {
+  const k = claveComparacion(categoria);
+  if (!k) return false;
+  for (const p of (catalogo || [])) if (claveComparacion(p && p.categoria) === k) return true;
+  for (const a of (aprobadas || [])) if (claveComparacion(a) === k) return true;
+  return false;
+}
+
+/* La categoría existente equivalente (misma tras plegar acentos), si la hay.
+   Sirve para reutilizar la ortografía ya fijada en vez de crear una variante. */
+export function categoriaEquivalente(catalogo, aprobadas, categoria) {
+  const k = claveComparacion(categoria);
+  if (!k) return null;
+  for (const p of (catalogo || [])) if (claveComparacion(p && p.categoria) === k) return p.categoria;
+  for (const a of (aprobadas || [])) if (claveComparacion(a) === k) return a;
+  return null;
+}
+
+/* ----------------------------------------------------------------------------
+   AGRUPAR LAS PROPUESTAS — se revisan CATEGORÍAS, no productos.
+   Veinte productos que proponen la misma categoría son UNA decisión, no veinte.
+   Cada grupo trae lo que hace falta para decidir sin abrir nada más:
+     · cuántos productos esperan
+     · con qué familia vienen
+     · ejemplos de nombres
+     · y la GEMELA existente, si la hay: «esto se parece a X, ¿seguro que
+       quieres una nueva?» — es `sonGemelas` convertida en ayuda de decisión.
+---------------------------------------------------------------------------- */
+export function agruparPropuestas(pendientes, catalogo, aprobadas) {
+  const mapa = new Map();
+  for (const p of (pendientes || [])) {
+    if (!p || p.dimensionFaltante !== "categoria_nueva_propuesta") continue;
+    const nombre = String(p.categoriaPropuesta || "").trim();
+    const k = claveComparacion(nombre);
+    if (!k) continue;
+    if (!mapa.has(k)) {
+      mapa.set(k, {
+        clave: k, categoria: nombre, familias: new Set(), items: [], ejemplos: [],
+        gemela: gemelaDe(catalogo, aprobadas, nombre),
+      });
+    }
+    const g = mapa.get(k);
+    g.items.push(p);
+    if (p.familiaPropuesta) g.familias.add(p.familiaPropuesta);
+    if (g.ejemplos.length < 4 && p.linea) g.ejemplos.push(p.linea);
+  }
+  return [...mapa.values()]
+    .map((g) => ({ ...g, familias: [...g.familias] }))
+    .sort((a, b) => b.items.length - a.items.length);
+}
+
+/* La categoría EXISTENTE que se parece tanto que conviene preguntar antes de
+   crear una nueva (misma palabras plegando acentos, vacías y plural). */
+export function gemelaDe(catalogo, aprobadas, propuesta) {
+  const vistas = new Set();
+  for (const p of (catalogo || [])) {
+    const c = String((p && p.categoria) || "").trim();
+    if (!c || vistas.has(c)) continue;
+    vistas.add(c);
+    if (sonGemelas(c, propuesta)) return c;
+  }
+  for (const a of (aprobadas || [])) {
+    if (!a || vistas.has(a)) continue;
+    vistas.add(a);
+    if (sonGemelas(a, propuesta)) return a;
+  }
+  return null;
+}
+
+/* ----------------------------------------------------------------------------
+   RESOLVER UN GRUPO. Tres decisiones posibles, y ninguna guarda nada por su
+   cuenta: devuelven QUÉ hay que escribir, y quien llama lo escribe.
+     · aprobar         -> la categoría entra al vocabulario tal cual se propuso
+     · renombrar       -> entra con el nombre que decida el dueño
+     · fusionar        -> no entra ninguna: los productos van a una existente
+   En los tres casos los productos que esperaban se guardan con la categoría
+   RESUELTA — y sin gastar una llamada nueva a la IA, porque el producto ya
+   venía construido dentro de la pendiente.
+---------------------------------------------------------------------------- */
+export function resolverPropuesta(grupo, decision, valor) {
+  const cat = decision === "fusionar" || decision === "renombrar"
+    ? String(valor || "").trim()
+    : String(grupo.categoria || "").trim();
+  if (!cat) return { ok: false, motivo: "Hace falta el nombre de la categoría." };
+
+  const productos = (grupo.items || []).map((p) => {
+    const prod = (p.resp && p.resp.producto) ? { ...p.resp.producto } : null;
+    if (!prod) return null;
+    prod.categoria = cat;
+    /* Deja de ser «nueva»: la decisión ya se tomó, y arrastrar la marca haría
+       que la interfaz volviera a pedir lo mismo. */
+    prod.categoriaNueva = false;
+    return { producto: prod, linea: p.linea, i: p.i };
+  }).filter(Boolean);
+
+  return {
+    ok: true,
+    categoria: cat,
+    /* Solo se añade al vocabulario si es una categoría que NO existía. Al
+       fusionar no se añade nada: la de destino ya estaba. */
+    aprobar: decision !== "fusionar",
+    productos,
+  };
+}
+
+/* Añade una categoría a la lista de aprobadas sin duplicar (plegando acentos). */
+export function conAprobada(aprobadas, categoria) {
+  const lista = Array.isArray(aprobadas) ? aprobadas.slice() : [];
+  const k = claveComparacion(categoria);
+  if (!k) return lista;
+  if (lista.some((a) => claveComparacion(a) === k)) return lista;
+  lista.push(String(categoria).trim());
+  return lista;
+}
