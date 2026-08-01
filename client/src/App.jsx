@@ -720,6 +720,20 @@ export default function App({ onSalir }) {
       const g = await storage.get(Lote.claveEstado(id));
       const estado = g && g.value ? JSON.parse(g.value) : null;
       if (Lote.estaInacabado(estado)) setRetomar({ wsId: id, estado, resumen: Lote.resumenParaRetomar(estado) });
+      /* Las PENDIENTES se rehidratan desde lo persistido. Sin esto, al recargar
+         la página el panel de aprobación se veía VACÍO aunque las categorías
+         propuestas seguían guardadas: la compuerta retenía los productos y no
+         había forma de aprobarlos — exactamente el fallo que la compuerta debe
+         evitar. Se rehidratan también los guardados y errores para que el
+         reporte y el cuadre sigan cuadrando tras una recarga. */
+      if (estado && Array.isArray(estado.pendientes)) {
+        setLote((prev) => ({ ...prev, excluidas: estado.excluidas || [], lineasTotales: estado.lineas || [],
+          resultados: {
+            ok: (estado.guardados || []).map((g) => ({ linea: g.linea, item: g, avisos: g.avisos })),
+            pendientes: [...estado.pendientes],
+            errores: [...(estado.errores || [])],
+          } }));
+      }
     } catch (e) { /* sin progreso recuperable: no es un fallo que deba molestar */ }
 
     /* COMPUERTA DE CATEGORIAS: el vocabulario aprobado por el dueno. Sin esto,
@@ -1051,22 +1065,47 @@ export default function App({ onSalir }) {
       const nueva = Cat.conAprobada(catAprobadas, r.categoria);
       if (!(await guardarAprobadas(nueva))) return;
     }
-    /* Se guardan los productos que esperaban, con la categoría ya resuelta. */
+    /* Se guardan los productos que esperaban, con la categoría ya resuelta.
+       SE VALIDA CADA UNO contra el catálogo que va creciendo: `guardarProducto`
+       NO valida —eso es de quien llama—, así que sin esto aprobar una categoría
+       podría escribir dos referencias iguales y saltarse la unicidad del
+       estándar (IN-05-09). Y cuando el choque es por referencia repetida, la
+       línea NO se pierde ni se marca como error: vuelve a la cola como la
+       pregunta que corresponde —qué diferencia a estos dos productos—, que es
+       exactamente el caso «mismo nombre, precio distinto». */
     let base = [...catalogo];
-    const guardados = [], fallos = [];
+    const guardados = [], fallos = [], aDiferenciar = [];
     for (const it of r.productos) {
+      const v = validar(it.producto, base);
+      if (!v.ok) {
+        const esChoque = /duplicad/i.test(v.errores[0] || "");
+        if (esChoque) {
+          aDiferenciar.push({ linea: it.linea, i: it.i, resp: { producto: it.producto },
+            dimensionFaltante: "diferenciador_nombre_repetido",
+            categoria: it.producto.categoria,
+            pregunta: "Ya hay un producto con esta identidad en " + ws.submarca + " (" + v.errores[0]
+              + "). Si son dos productos distintos, ¿qué los diferencia (material, medida, marca)?",
+            opciones: [] });
+        } else {
+          fallos.push(it.linea);
+        }
+        continue;
+      }
       const g = await guardarProducto({ wsId, producto: { ...it.producto }, sufijo: it.i,
         escribir: escribirProducto, avisosDe: advertenciasRef });
       if (g.guardado) { guardados.push(g.item); base = [g.item, ...base]; } else fallos.push(it.linea);
     }
     setCatalogo(base.sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0)));
-    /* Las pendientes resueltas salen de la cola (las que fallaron se quedan). */
-    const resueltas = new Set(grupo.items.filter((_, k) => !fallos.includes(grupo.items[k].linea)));
+    /* Las pendientes del grupo salen de la cola y, si alguna choca por identidad,
+       ENTRA otra en su lugar con la pregunta del diferenciador: la línea nunca
+       desaparece, solo cambia de pregunta. */
+    const delGrupo = new Set(grupo.items);
     setLote((prev) => ({ ...prev, resultados: { ...prev.resultados,
-      pendientes: (prev.resultados.pendientes || []).filter((p) => !resueltas.has(p)) } }));
+      pendientes: [...(prev.resultados.pendientes || []).filter((p) => !delGrupo.has(p)), ...aDiferenciar] } }));
     const verbo = decision === "fusionar" ? "Fusionada con" : decision === "renombrar" ? "Aprobada como" : "Aprobada";
-    setAviso({ tipo: fallos.length ? "err" : "ok",
+    setAviso({ tipo: (fallos.length || aDiferenciar.length) ? "avisar" : "ok",
       texto: verbo + " «" + r.categoria + "»: " + guardados.length + " producto(s) guardado(s)."
+        + (aDiferenciar.length ? " " + aDiferenciar.length + " quedaron esperando el dato que los diferencia de otro con la misma identidad." : "")
         + (fallos.length ? " " + fallos.length + " no se pudieron guardar (la base no respondió); siguen pendientes." : "") });
   }
 
