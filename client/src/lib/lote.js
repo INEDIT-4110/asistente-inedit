@@ -46,8 +46,18 @@ export function pendientesQueSiguenVivas(estadoPrevio, lineasNuevas) {
   for (const l of (lineasNuevas || [])) {
     const t = String(l || "");
     enviadas.add(claveComparacion(t));
-    const corte = t.indexOf(" — ");
-    if (corte > 0) enviadas.add(claveComparacion(t.slice(0, corte)));
+    /* TODOS los cortes, no solo el primero. Una línea puede haber pasado por
+       varias rondas y llevar ya una respuesta pegada: «ACOPLE LARGO — material
+       PVC» reenviada con la medida se convierte en «ACOPLE LARGO — material PVC
+       — medida 1/2"». Cortando solo en el PRIMER guion se comparaba contra
+       «ACOPLE LARGO», que no es la pendiente, así que la vieja se arrastraba
+       ADEMÁS de reprocesarse y el mismo producto quedaba dos veces en la cola.
+       Medido: 38 de 102 líneas reenviadas se duplicaron así. */
+    let desde = 0, corte;
+    while ((corte = t.indexOf(" — ", desde)) > 0) {
+      enviadas.add(claveComparacion(t.slice(0, corte)));
+      desde = corte + 3;
+    }
   }
   return ((estadoPrevio && estadoPrevio.pendientes) || []).filter((p) => {
     const k = claveComparacion(p && p.linea);
@@ -92,7 +102,14 @@ export function estadoNuevo(lineas, excluidas) {
 export function indicesPorProcesar(estado, incluirErrores = false) {
   const fuera = new Set([
     ...(estado.hechas || []),
-    ...((estado.pendientes || []).map((p) => p.i)),
+    /* SOLO las pendientes de ESTA tanda. Las arrastradas conservan el índice que
+       tenían en la lista anterior, y ese número no significa nada aquí: contarlo
+       marca como «ya pendiente» una línea nueva que comparte número por
+       casualidad, y esa línea NO se procesa y nadie lo dice.
+       Medido: una lista de 101 líneas con 458 pendientes arrastradas se quedó en
+       40 a procesar — 61 saltadas en silencio. Es el bug que introdujo el propio
+       arrastre, y es el mismo pecado que vino a corregir. */
+    ...((estado.pendientes || []).filter((p) => !p.deOtraTanda).map((p) => p.i)),
   ]);
   if (!incluirErrores) for (const e of (estado.errores || [])) fuera.add(e.i);
   const out = [];

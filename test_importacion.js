@@ -248,6 +248,40 @@
        si no, la misma línea reenviada se arrastraría además de reprocesarse. */
     ok("reconoce la línea reenviada aunque cambien acentos o espacios",
       L.pendientesQueSiguenVivas({ pendientes: [{ linea: "TUBÓN  PVC" }] }, ["TUBON PVC"]).length === 0);
+
+    /* Y lo que arrastra NO puede contaminar el conteo de la tanda nueva: las
+       arrastradas conservan el índice de la lista anterior, que aquí no
+       significa nada. Contarlo dejaba líneas nuevas sin procesar y en silencio:
+       101 líneas con 458 arrastradas se quedaron en 40. */
+    const conArrastre = {
+      lineas: ["A", "B", "C"], hechas: [], errores: [],
+      pendientes: [
+        { i: 0, linea: "de otra lista", deOtraTanda: true },
+        { i: 1, linea: "de otra lista tambien", deOtraTanda: true },
+        { i: 2, linea: "B", },                       // esta SÍ es de esta tanda
+      ],
+    };
+    const porHacer = L.indicesPorProcesar(conArrastre);
+    ok("las arrastradas no bloquean índices de la tanda nueva",
+      porHacer.length === 2 && porHacer.includes(0) && porHacer.includes(1), porHacer);
+    ok("la pendiente de ESTA tanda sí bloquea el suyo", !porHacer.includes(2));
+    ok("sin arrastre el conteo no cambia",
+      L.indicesPorProcesar({ lineas: ["A", "B"], hechas: [0], pendientes: [], errores: [] }).length === 1);
+
+    /* Una línea puede llevar YA una respuesta de una ronda anterior. Cortando
+       solo en el primer guion, la pendiente vieja se arrastraba además de
+       reprocesarse: el mismo producto, dos veces en la cola. 38 de 102 reales. */
+    const variasRondas = { pendientes: [
+      { linea: "ACOPLE LARGO — material PVC" },
+      { linea: "ACOPLE LARGO" },
+      { linea: "OTRA COSA" },
+    ] };
+    const vivas2 = L.pendientesQueSiguenVivas(variasRondas, ['ACOPLE LARGO — material PVC — medida 1/2"']);
+    ok("la pendiente con una respuesta ya pegada NO se arrastra al reenviarla",
+      !vivas2.some((p) => /material PVC/.test(p.linea)), vivas2.map((p) => p.linea));
+    ok("tampoco su forma original, más corta",
+      !vivas2.some((p) => p.linea === "ACOPLE LARGO"));
+    ok("y lo que no viaja sigue conservándose", vivas2.length === 1 && vivas2[0].linea === "OTRA COSA");
   }
 
   /* --------------------------------------------------------------------------
