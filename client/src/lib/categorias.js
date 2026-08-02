@@ -123,7 +123,13 @@ export function resolverPropuesta(grupo, decision, valor) {
     /* Deja de ser «nueva»: la decisión ya se tomó, y arrastrar la marca haría
        que la interfaz volviera a pedir lo mismo. */
     prod.categoriaNueva = false;
-    return { producto: prod, linea: p.linea, i: p.i };
+    /* Las PROPUESTAS de abreviatura viajan con el producto. Sin ellas, quien
+       guarde no puede aprender nada: y esta es la vía PRINCIPAL de una
+       importación real —de los 187 productos de Ferretería, 178 entraron por
+       aquí— así que el aprendizaje del negocio se quedaba vacío y la disciplina
+       «misma palabra, misma abreviatura» (IN-05-05) perdía su memoria entre una
+       importación y la siguiente. */
+    return { producto: prod, linea: p.linea, i: p.i, propuestas: (p.resp && p.resp.propuestas) || [] };
   }).filter(Boolean);
 
   return {

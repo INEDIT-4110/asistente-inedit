@@ -87,6 +87,29 @@
     ok("y una variante suya con acento distinto también", G.categoriaAdmitida([], G.conAprobada([], "ILUMINACIÓN"), "ILUMINACION"));
   }
 
+  console.log("— APROBAR TAMBIÉN TIENE QUE APRENDER —");
+  {
+    /* De los 187 productos de Ferretería, 178 entraron aprobando una categoría,
+       no por el bucle del lote. Si las propuestas de abreviatura no viajan con
+       el producto, `learn:{negocio}` se queda vacío y la disciplina «misma
+       palabra, misma abreviatura» (IN-05-05) pierde su memoria de una
+       importación a la siguiente. Medido: learn:inedit-ferreteria estaba vacío. */
+    const pend = [{
+      dimensionFaltante: "categoria_nueva_propuesta", categoriaPropuesta: "LIMAS", linea: "LIMA REDONDA 6\"",
+      resp: { producto: { nombre: "LIMA REDONDA 6\"", categoria: "LIMAS", categoriaNueva: true },
+              propuestas: ["Abreviatura nueva: LM = LIMA (pendiente de aprobación)"] },
+    }];
+    const g2 = G.agruparPropuestas(pend, [], []);
+    const r2 = G.resolverPropuesta(g2[0], "aprobar");
+    ok("las propuestas de abreviatura viajan con el producto resuelto",
+      Array.isArray(r2.productos[0].propuestas) && r2.productos[0].propuestas.length === 1);
+    ok("y son las que trajo la pendiente, no otras",
+      /LM = LIMA/.test(r2.productos[0].propuestas[0]));
+    const sinProp = G.resolverPropuesta(G.agruparPropuestas([{ ...pend[0], resp: { producto: pend[0].resp.producto } }], [], [])[0], "aprobar");
+    ok("sin propuestas devuelve lista vacía, nunca undefined",
+      Array.isArray(sinProp.productos[0].propuestas) && sinProp.productos[0].propuestas.length === 0);
+  }
+
   console.log("\nRESULTADO categorías: " + pass + " ✓ / " + fail + " ✗");
   process.exit(fail ? 1 : 0);
 })();

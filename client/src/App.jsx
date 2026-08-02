@@ -1111,6 +1111,11 @@ export default function App({ onSalir }) {
   async function resolverGrupoCategoria(grupo, decision, valor) {
     const r = Cat.resolverPropuesta(grupo, decision, valor);
     if (!r.ok) { setAviso({ tipo: "err", texto: r.motivo }); return; }
+    /* El aprendizaje se encadena DENTRO del grupo, igual que en el lote: el
+       estado de React no se refresca en un bucle, así que sin esta variable
+       cada producto partiría del aprendizaje viejo y el segundo del grupo no
+       vería la abreviatura que fijó el primero. */
+    let apResolver = aprendizaje;
     if (r.aprobar) {
       const nueva = Cat.conAprobada(catAprobadas, r.categoria);
       if (!(await guardarAprobadas(nueva))) return;
@@ -1141,8 +1146,21 @@ export default function App({ onSalir }) {
         }
         continue;
       }
+      /* APRENDER TAMBIÉN AQUÍ. Faltaba, y es la vía principal: en la importación
+         real de Ferretería, 178 de 187 productos entraron aprobando categorías,
+         no por el bucle del lote — así que `learn:{negocio}` se quedaba vacío y
+         la siguiente importación no reutilizaba ni una abreviatura fijada en
+         esta. Aislado como en el lote: si el aprendizaje falla, el producto
+         sigue guardado. */
       const g = await guardarProducto({ wsId, producto: { ...it.producto }, sufijo: it.i,
-        escribir: escribirProducto, avisosDe: advertenciasRef });
+        escribir: escribirProducto, avisosDe: advertenciasRef,
+        propuestas: it.propuestas,
+        aprender: async (item, props) => {
+          const reg = await registrarAprendizaje(wsId, item, props, apResolver);
+          apResolver = reg.aprendizaje;   // el siguiente del grupo ya lo conoce
+          return reg;
+        },
+      });
       if (g.guardado) { guardados.push(g.item); base = [g.item, ...base]; } else fallos.push(it.linea);
     }
     setCatalogo(base.sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0)));
