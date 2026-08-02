@@ -271,7 +271,8 @@ export function hojasDelReporte(estado) {
          costo» no son lo mismo, y ninguno es un fallo del producto. */
       nombre: "GUARDADOS",
       header: ["LINEA", "NOMBRE", "REFERENCIA", "AVISOS_DE_FORMATO", "PRECIO", "ESTADO_PRECIO",
-        "CATEGORIA_NUEVA", "FAMILIA_NUEVA", "CATEGORIA_DEL_ARCHIVO", "RECLASIFICADO_A", "RECLASIFICACION"],
+        "CATEGORIA_NUEVA", "FAMILIA_NUEVA", "CATEGORIA_DEL_ARCHIVO", "RECLASIFICADO_A", "RECLASIFICACION",
+        "PROCEDENCIA_DE_DATOS"],
       filas: (estado.guardados || []).map((g) => ({
         LINEA: g.linea || "", NOMBRE: g.nombre || "", REFERENCIA: g.referencia || "",
         AVISOS_DE_FORMATO: g.avisos || 0,
@@ -287,6 +288,11 @@ export function hojasDelReporte(estado) {
         CATEGORIA_DEL_ARCHIVO: g.categoriaPropuesta || "",
         RECLASIFICADO_A: g.categoriaPropuesta ? (g.categoriaFinal || "") : "",
         RECLASIFICACION: g.reclasificada || "",
+        /* DE DONDE SALIO CADA DATO. Un atributo completado buscandolo fuera no
+           puede confundirse con uno que venia en el archivo: la fuente de fuera
+           se equivoca de vez en cuando, y sin esta columna nadie sabria cual
+           volver a mirar. Vacio = todo vino del archivo o del dueno. */
+        PROCEDENCIA_DE_DATOS: g.procedencia || "",
       })),
     },
     {

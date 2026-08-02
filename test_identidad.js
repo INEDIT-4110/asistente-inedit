@@ -146,6 +146,29 @@ ok("descarta la respuesta que llega tarde en vez de pintarla",
 ok("el catálogo solo se vacía si esa carga sigue siendo la vigente",
   /catch \(e\) \{ if \(vigente\(\)\) setCatalogo\(\[\]\); \}/.test(cargaNeg));
 
+/* ----------------------------------------------------------------------------
+   LAS DOS VÍAS POR LAS QUE ENTRA UN PRODUCTO TIENEN QUE HACER LO MISMO.
+   Un producto llega al catálogo por el bucle del lote o por aprobar una
+   categoría que la compuerta retenía. La segunda es la PRINCIPAL en una
+   importación real (178 de 235 en Ferretería), y se había quedado atrás tres
+   veces seguidas —sin aprendizaje, sin precio, sin cantidad inicial—, cada una
+   encontrada por separado. Estas guardas comprueban que los efectos viven en
+   UNA sola implementación y que las dos vías la llaman.
+---------------------------------------------------------------------------- */
+const resolverGrupo = (app.match(/async function resolverGrupoCategoria[\s\S]*?\n  \}/) || [""])[0];
+ok("el precio de la fila tiene UNA sola implementación",
+  (app.match(/async function aplicarPrecioDeFila/g) || []).length === 1);
+ok("las dos vías la llaman (lote y compuerta)",
+  (app.match(/aplicarPrecioDeFila\(/g) || []).length >= 3);
+ok("la compuerta aplica el precio", /aplicarPrecioDeFila\(/.test(resolverGrupo));
+ok("la compuerta inyecta la cantidad inicial", /inyectarCantidadInicial\(/.test(resolverGrupo));
+ok("la compuerta aprende", /registrarAprendizaje\(/.test(resolverGrupo));
+ok("la compuerta registra el producto para el reporte (o el CUADRE no cierra)",
+  /est\.guardados\.push\(reg\)/.test(resolverGrupo));
+ok("y anota la reclasificación igual que el lote", /reclasificada/.test(resolverGrupo));
+ok("la cantidad inicial también tiene una sola implementación",
+  (app.match(/function inyectarCantidadInicial/g) || []).length === 1);
+
 /* Un 500 del servidor tiene que dejar rastro de su causa. */
 const kv = fs.readFileSync(__dirname + "/server/routes/kv.js", "utf8");
 ok("ningún 500 de kv responde sin registrar el error real",

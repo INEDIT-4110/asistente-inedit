@@ -312,6 +312,26 @@
       L.agruparPendientes(mixto).length === 1);
   }
 
+  /* --------------------------------------------------------------------------
+     LA PROCEDENCIA LLEGA AL REPORTE.
+     De nada sirve anotar de dónde salió un dato si el archivo que el dueño
+     descarga no lo dice: ahí es donde lo va a revisar.
+  -------------------------------------------------------------------------- */
+  {
+    const est = {
+      lineas: ["A"], hechas: [0], pendientes: [], errores: [], excluidas: [],
+      guardados: [{ i: 0, linea: 'TUBO 1"', nombre: 'TUBO PVC 1"', referencia: "TB-PVC-1",
+        procedencia: "material: web (https://pavco.com.co/x)" }],
+    };
+    const g = L.hojasDelReporte(est).find((h) => h.nombre === "GUARDADOS");
+    ok("GUARDADOS lleva la columna PROCEDENCIA_DE_DATOS", g.header.includes("PROCEDENCIA_DE_DATOS"));
+    ok("y trae el valor del producto", /pavco/.test(g.filas[0].PROCEDENCIA_DE_DATOS));
+    const sinProc = L.hojasDelReporte({ ...est, guardados: [{ nombre: "X" }] })
+      .find((h) => h.nombre === "GUARDADOS");
+    ok("un producto sin procedencia deja la celda vacía, no undefined",
+      sinProc.filas[0].PROCEDENCIA_DE_DATOS === "");
+  }
+
   console.log("\nRESULTADO importación: " + pass + " ✓ / " + fail + " ✗");
   process.exit(fail ? 1 : 0);
 })();

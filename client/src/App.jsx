@@ -1108,6 +1108,66 @@ export default function App({ onSalir }) {
     catch (e) { setAviso({ tipo: "err", texto: "No se pudo guardar el vocabulario de categorías (la base no respondió). Reintenta en unos segundos." }); return false; }
   }
 
+  /* --------------------------------------------------------------------------
+     EFECTOS DE UNA FILA IMPORTADA — UNA SOLA IMPLEMENTACIÓN.
+     Estaban escritos dentro del bucle del lote, así que la OTRA vía por la que
+     entra un producto —aprobar una categoría retenida por la compuerta— no los
+     hacía. Y esa es la vía principal en una importación real: de los 235
+     productos de Ferretería, 178 entraron por ahí. El resultado fue el mismo
+     fallo tres veces seguidas y encontrado de una en una: sin aprendizaje, sin
+     precio, sin cantidad inicial. Se extrae aquí para que no haya una cuarta.
+
+     Aislado por diseño: el producto YA está escrito y contado cuando esto corre.
+     Si algo de aquí falla, solo cambia `estadoPrecio` — nunca deshace la
+     escritura ni saca la línea de `hechas`.
+  -------------------------------------------------------------------------- */
+  function inyectarCantidadInicial(producto, dat) {
+    const c = String((dat && dat.cantidadInicial) || "").trim();
+    if (c !== "" && Number.isFinite(Number(c))) producto.cantidad = Math.max(0, Math.trunc(Number(c)));
+    return producto;
+  }
+
+  async function aplicarPrecioDeFila(item, dat, reg, mapaPrecios) {
+    try {
+      const d = dat || {};
+      const precioCols = d.precio || {};
+      const catFila = d.categoria || item.categoria || "";
+      const ventaFila = String(d.precioVenta || "").trim();
+      if (ventaFila) {
+        /* Fase 6.5: PRECIO_VENTA importado TAL CUAL — nunca como costo, nunca a
+           la calculadora. La calculadora vinculada queda para el uso diario. */
+        const pv = Precio.parsearMonto(ventaFila);
+        if (pv.ok && !pv.vacio) {
+          const pr = await guardarPrecioImportado(item.id, pv.valor);
+          if (pr.guardado && mapaPrecios) mapaPrecios[item.id] = { idProducto: item.id, precioFinal: pv.valor };
+          reg.precio = pv.valor; reg.estadoPrecio = pr.guardado ? "importado" : Precio.NO_GUARDADO;
+        } else { reg.estadoPrecio = Precio.SIN_COSTO; }
+        return reg;
+      }
+      if (!String(precioCols.costoSinIva || "").trim()) { reg.estadoPrecio = Precio.SIN_COSTO; return reg; }
+      const m = Precio.resolverMargen(cfgPrecio, catFila, precioCols.margenObjetivo);
+      if (!m.ok) { reg.estadoPrecio = Precio.SIN_MARGEN; return reg; }
+      const puerta = Precio.prepararEntrada({
+        costoSinIva: precioCols.costoSinIva, objetivo: m.valor,
+        fleteUnitario: precioCols.fleteUnitario,
+        merma: Precio.categoriaEsPerecedera(cfgPrecio, catFila) ? precioCols.merma : "",
+        ivaProveedor: precioCols.ivaProveedor,
+        ...Precio.parametrosDeNegocio(cfgPrecio, catFila),
+      });
+      if (!puerta.ok) { reg.estadoPrecio = Precio.SIN_MARGEN; return reg; }
+      const ficha = Calc.cotizar(puerta.valores, Precio.parametrosDeNegocio(cfgPrecio, catFila));
+      if (!ficha.ok) { reg.estadoPrecio = Precio.SIN_MARGEN; return reg; }
+      const pr = await ponerPrecio(item.id, ficha);
+      reg.precio = ficha.precioFinal;
+      reg.estadoPrecio = pr.guardado ? Precio.CALCULADO : Precio.NO_GUARDADO;
+      return reg;
+    } catch (e) {
+      reg.estadoPrecio = Precio.NO_GUARDADO;
+      console.warn("[INEDIT] No se pudo calcular el precio de esta línea:", e && e.message);
+      return reg;
+    }
+  }
+
   async function resolverGrupoCategoria(grupo, decision, valor) {
     const r = Cat.resolverPropuesta(grupo, decision, valor);
     if (!r.ok) { setAviso({ tipo: "err", texto: r.motivo }); return; }
@@ -1128,8 +1188,16 @@ export default function App({ onSalir }) {
        línea NO se pierde ni se marca como error: vuelve a la cola como la
        pregunta que corresponde —qué diferencia a estos dos productos—, que es
        exactamente el caso «mismo nombre, precio distinto». */
+    /* El estado se lee ANTES del bucle: trae `datosFila`, que es donde viven la
+       cantidad inicial, el precio y la categoría que traía el archivo. Sin esto
+       la compuerta no podía aplicar ninguno de los tres. */
+    let estPrevio = null;
+    try { const gp = await storage.get(Lote.claveEstado(wsId)); estPrevio = gp && gp.value ? JSON.parse(gp.value) : null; } catch (e) {}
+    const datosDe = (i) => ((estPrevio && estPrevio.datosFila) || [])[i] || null;
+
     let base = [...catalogo];
-    const guardados = [], fallos = [], aDiferenciar = [];
+    const guardados = [], fallos = [], aDiferenciar = [], registros = [];
+    const precResolver = {};
     for (const it of r.productos) {
       const v = validar(it.producto, base);
       if (!v.ok) {
@@ -1152,7 +1220,8 @@ export default function App({ onSalir }) {
          la siguiente importación no reutilizaba ni una abreviatura fijada en
          esta. Aislado como en el lote: si el aprendizaje falla, el producto
          sigue guardado. */
-      const g = await guardarProducto({ wsId, producto: { ...it.producto }, sufijo: it.i,
+      const dat = datosDe(it.i);
+      const g = await guardarProducto({ wsId, producto: inyectarCantidadInicial({ ...it.producto }, dat), sufijo: it.i,
         escribir: escribirProducto, avisosDe: advertenciasRef,
         propuestas: it.propuestas,
         aprender: async (item, props) => {
@@ -1161,8 +1230,24 @@ export default function App({ onSalir }) {
           return reg;
         },
       });
-      if (g.guardado) { guardados.push(g.item); base = [g.item, ...base]; } else fallos.push(it.linea);
+      if (!g.guardado) { fallos.push(it.linea); continue; }
+      guardados.push(g.item); base = [g.item, ...base];
+      /* EL REGISTRO PARA EL REPORTE. Faltaba: un producto que entraba por la
+         compuerta no aparecía en la hoja GUARDADOS y el CUADRE del reporte no
+         cerraba — «nada se descarta en silencio» roto por omisión. */
+      const reg = { i: it.i, linea: it.linea, nombre: g.item.nombre, referencia: g.item.referencia,
+        avisos: g.avisos, categoriaNueva: !!g.item.categoriaNueva, familiaNueva: !!g.item.familiaNueva };
+      const catArchivo = String((dat && dat.categoria) || "").trim();
+      const catFinal = String(g.item.categoria || "").trim();
+      if (catArchivo && catFinal && claveComparacion(catArchivo) !== claveComparacion(catFinal)) {
+        reg.categoriaPropuesta = catArchivo; reg.categoriaFinal = catFinal;
+        reg.reclasificada = base.slice(1).some((x) => claveComparacion(x.categoria) === claveComparacion(catFinal))
+          ? "a una que ya existía" : "a una nueva";
+      }
+      await aplicarPrecioDeFila(g.item, dat, reg, precResolver);
+      registros.push(reg);
     }
+    if (Object.keys(precResolver).length) setPrecios((p) => ({ ...p, ...precResolver }));
     setCatalogo(base.sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0)));
     /* Las pendientes del grupo salen de la cola y, si alguna choca por identidad,
        ENTRA otra en su lugar con la pregunta del diferenciador: la línea nunca
@@ -1188,6 +1273,12 @@ export default function App({ onSalir }) {
         for (const it of r.productos) {
           const seGuardo = guardados.some((x) => x.nombre === it.producto.nombre);
           if (seGuardo && typeof it.i === "number" && !est.hechas.includes(it.i)) est.hechas.push(it.i);
+        }
+        /* Y a `guardados`, o el reporte no los menciona y el CUADRE no cierra:
+           guardados + pendientes + errores + excluidas + porProcesar = total. */
+        est.guardados = est.guardados || [];
+        for (const reg of registros) {
+          if (!est.guardados.some((x) => x.referencia === reg.referencia)) est.guardados.push(reg);
         }
         await storage.set(Lote.claveEstado(wsId), JSON.stringify(est));
       }
@@ -1930,8 +2021,7 @@ export default function App({ onSalir }) {
                inyecta en el producto ANTES de guardar — una sola escritura, sin
                request extra (es creación, no hay concurrencia). En el lote NO se
                pregunta cantidad: eso es exclusivo del chat interactivo. */
-            const cantIniLote = String(((estado.datosFila || [])[i] || {}).cantidadInicial || "").trim();
-            if (cantIniLote !== "" && Number.isFinite(Number(cantIniLote))) r.producto.cantidad = Math.max(0, Math.trunc(Number(cantIniLote)));
+            inyectarCantidadInicial(r.producto, (estado.datosFila || [])[i]);
             /* Misma pieza que usan el chat y la importación: escribir y aprender
                en zonas separadas, y `guardado` refleja SOLO la escritura. Si la
                base no respondió, la línea no se cuenta como guardada — antes se
@@ -1994,54 +2084,9 @@ export default function App({ onSalir }) {
                  la vez en «guardados» y en «error» — exactamente el bug que se
                  cerró en 2b-límites, resucitado en un sitio nuevo. Lo detectó
                  la guarda de estructura antes de que llegara a producción. */
-              try {
-                const dat = (estado.datosFila || [])[i] || { categoria: "", precio: {} };
-                const catFila = dat.categoria || g.item.categoria || "";
-                const ventaFila = String(dat.precioVenta || "").trim();
-                if (ventaFila) {
-                  /* Fase 6.5: PRECIO_VENTA importado TAL CUAL — nunca como costo,
-                     nunca a la calculadora. Se guarda como el precio del producto.
-                     La calculadora vinculada (Fase 4) queda para el uso diario. */
-                  const pv = Precio.parsearMonto(ventaFila);
-                  if (pv.ok && !pv.vacio) {
-                    const pr = await guardarPrecioImportado(g.item.id, pv.valor);
-                    if (pr.guardado) precLote[g.item.id] = { idProducto: g.item.id, precioFinal: pv.valor };
-                    reg.precio = pv.valor; reg.estadoPrecio = pr.guardado ? "importado" : Precio.NO_GUARDADO;
-                  } else { reg.estadoPrecio = Precio.SIN_COSTO; }
-                } else if (!String(dat.precio.costoSinIva || "").trim()) {
-                  reg.estadoPrecio = Precio.SIN_COSTO;
-                } else {
-                  const m = Precio.resolverMargen(cfgPrecio, catFila, dat.precio.margenObjetivo);
-                  if (!m.ok) {
-                    reg.estadoPrecio = Precio.SIN_MARGEN;
-                  } else {
-                    const puerta = Precio.prepararEntrada({
-                      costoSinIva: dat.precio.costoSinIva, objetivo: m.valor,
-                      fleteUnitario: dat.precio.fleteUnitario,
-                      merma: Precio.categoriaEsPerecedera(cfgPrecio, catFila) ? dat.precio.merma : "",
-                      ivaProveedor: dat.precio.ivaProveedor,
-                      ...Precio.parametrosDeNegocio(cfgPrecio, catFila),
-                    });
-                    if (!puerta.ok) {
-                      reg.estadoPrecio = Precio.SIN_MARGEN;
-                    } else {
-                      const ficha = Calc.cotizar(puerta.valores, Precio.parametrosDeNegocio(cfgPrecio, catFila));
-                      if (!ficha.ok) {
-                        reg.estadoPrecio = Precio.SIN_MARGEN;
-                      } else {
-                        const pr = await ponerPrecio(g.item.id, ficha);
-                        reg.precio = ficha.precioFinal;
-                        reg.estadoPrecio = pr.guardado ? Precio.CALCULADO : Precio.NO_GUARDADO;
-                      }
-                    }
-                  }
-                }
-              } catch (ePrecio) {
-                // El producto ya está escrito y contado. El precio es lo único
-                // que se pierde, y se dice cuál fue.
-                reg.estadoPrecio = Precio.NO_GUARDADO;
-                console.warn("[INEDIT] No se pudo calcular el precio de esta línea:", ePrecio && ePrecio.message);
-              }
+              /* Misma implementacion que usa la compuerta: una sola copia de
+                 estos efectos, no dos que se desincronizan. */
+              await aplicarPrecioDeFila(g.item, (estado.datosFila || [])[i], reg, precLote);
             }
           } else if (/duplicad/i.test(v.errores[0] || "")) {
             /* CHOQUE DE IDENTIDAD = PREGUNTA, NO ERROR.
