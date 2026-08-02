@@ -133,6 +133,19 @@ ok("el contador de fallos se reinicia cuando vuelve a guardar",
 ok("avisa UNA vez (=== 3), no en cada línea del lote",
   /fallosProgresoRef\.current === 3/.test(guardaProg));
 
+/* ----------------------------------------------------------------------------
+   DOS CARGAS DE NEGOCIO A LA VEZ: gana la que llega, no la que vale.
+   Al arrancar se disparan la del montaje y la del realineo. Sin guarda, la
+   respuesta vieja pisa a la buena y se ve «Ferretería INEDIT · Catálogo (0)»
+   con 35 productos en la base — que se lee como pérdida de datos y es falso.
+---------------------------------------------------------------------------- */
+const cargaNeg = (app.match(/async function cargarNegocio\(id\) \{[\s\S]*?\n  \}/) || [""])[0];
+ok("cargarNegocio marca cuál es la carga vigente", /cargaRef\.current = id/.test(cargaNeg));
+ok("descarta la respuesta que llega tarde en vez de pintarla",
+  (cargaNeg.match(/if \(!vigente\(\)\) return/g) || []).length >= 3);
+ok("el catálogo solo se vacía si esa carga sigue siendo la vigente",
+  /catch \(e\) \{ if \(vigente\(\)\) setCatalogo\(\[\]\); \}/.test(cargaNeg));
+
 /* Un 500 del servidor tiene que dejar rastro de su causa. */
 const kv = fs.readFileSync(__dirname + "/server/routes/kv.js", "utf8");
 ok("ningún 500 de kv responde sin registrar el error real",

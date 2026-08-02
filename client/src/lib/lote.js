@@ -20,6 +20,43 @@ export function claveReclamo(wsId) { return "lote:" + wsId + ":reclamo"; }
    con la pestaña. Se limpia cuando el proceso toma posesión de la lista. */
 export function claveBorrador(wsId) { return "lote:" + wsId + ":borrador"; }
 
+/* ----------------------------------------------------------------------------
+   LO QUE SEGUÍA ESPERANDO NO PUEDE MORIR AL EMPEZAR OTRA TANDA.
+   La resolución masiva funciona así: se responde UN grupo, sus líneas se
+   reenvían y se pulsa «Procesar con la IA». Eso creaba un estado NUEVO y
+   limpio, así que las pendientes de los OTROS grupos —y las categorías que la
+   compuerta estaba reteniendo— desaparecían del estado persistido.
+
+   Medido con dato real, y no es un caso raro: es el flujo normal. Con 320
+   grupos, resolver el primero borraba los otros 319; las 45 categorías por
+   aprobar pasaron a «(ninguna)» y los 97 productos que retenían quedaban sin
+   forma de llegar al catálogo — nunca se habían guardado. Es «mover no puede
+   perder» roto en el sitio más caro: sobre trabajo YA PAGADO a la IA.
+
+   `arrastradas` son las pendientes que NO viajan en esta tanda. Se conservan
+   con su índice original marcado como ajeno (`deOtraTanda`) para que el cuadre
+   siga cuadrando: no cuentan como líneas de esta lista, pero tampoco se
+   evaporan.
+---------------------------------------------------------------------------- */
+export function pendientesQueSiguenVivas(estadoPrevio, lineasNuevas) {
+  /* La resolución masiva reenvía «línea — respuesta», así que la línea nueva NO
+     es igual a la pendiente: la lleva dentro. Se compara contra el tramo
+     anterior al guion, que es lo que `resolverGrupo` conserva intacto. */
+  const enviadas = new Set();
+  for (const l of (lineasNuevas || [])) {
+    const t = String(l || "");
+    enviadas.add(claveComparacion(t));
+    const corte = t.indexOf(" — ");
+    if (corte > 0) enviadas.add(claveComparacion(t.slice(0, corte)));
+  }
+  return ((estadoPrevio && estadoPrevio.pendientes) || []).filter((p) => {
+    const k = claveComparacion(p && p.linea);
+    /* Una pendiente cuya línea SÍ va en esta tanda se resuelve aquí: no se
+       arrastra, porque volvería duplicada. */
+    return k && !enviadas.has(k);
+  }).map((p) => ({ ...p, deOtraTanda: true }));
+}
+
 /* Estado inicial de un lote que empieza. `hechas` guarda ÍNDICES de la lista
    original: así se sabe exactamente qué falta aunque el orden se conserve. */
 export function estadoNuevo(lineas, excluidas) {

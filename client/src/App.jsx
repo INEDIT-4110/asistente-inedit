@@ -694,13 +694,26 @@ export default function App({ onSalir }) {
   /* DOS peticiones, no 1.003: una para el catálogo y otra para el aprendizaje
      (que trae `dict` y `sin` juntos, por prefijo). Antes se listaban las claves
      y se pedía CADA producto por separado, en serie. */
+  /* CARRERA ENTRE DOS CARGAS — bug propio, visto con dato real.
+     Al arrancar pueden dispararse DOS: la del montaje (con el negocio por
+     defecto) y la del realineo a `config:workspaces`. Las dos son asíncronas, y
+     la que responde ÚLTIMA es la que manda. Cuando ganaba la vieja, la interfaz
+     mostraba «Ferretería INEDIT · Catálogo (0)» teniendo 35 productos en la
+     base: un catálogo en blanco se lee como «se perdieron mis datos», y es
+     falso. Esta ref recuerda cuál es la carga vigente; una respuesta que llega
+     tarde se descarta en vez de pisar a la buena. */
+  const cargaRef = useRef(null);
   async function cargarNegocio(id) {
+    cargaRef.current = id;
+    const vigente = () => cargaRef.current === id;
     try {
       const filas = await storage.listFull(PREFIJO_PRODUCTOS(id));
+      if (!vigente()) return;
       const items = filas.map((f) => f.valor).filter(Boolean);
       items.sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0));
       setCatalogo(items);
-    } catch (e) { setCatalogo([]); }
+    } catch (e) { if (vigente()) setCatalogo([]); }
+    if (!vigente()) return;
     const ap = { dict: {}, sin: {} };
     try {
       for (const f of await storage.listFull("learn:" + id + ":")) {
@@ -708,6 +721,7 @@ export default function App({ onSalir }) {
         else if (f.clave.endsWith(":sin") && f.valor) ap.sin = f.valor;
       }
     } catch (e) {}
+    if (!vigente()) return;
     setAprendizaje(ap);
     setAudit(null); setAuditAbierta(false); setAuditTipo(""); setBusqueda("");
     /* Parámetros de precio del NEGOCIO (no de la empresa: ver precio.js). */
@@ -724,6 +738,7 @@ export default function App({ onSalir }) {
       for (const f of filasP) if (f.valor && f.valor.idProducto) mapa[f.valor.idProducto] = f.valor;
       setPrecios(mapa);
     } catch (e) { setPrecios({}); }
+    if (!vigente()) return;
     setOfrecerPrecio(null);
     setCalc((c) => ({ ...c, resultado: null, errores: [] }));
 
@@ -749,6 +764,7 @@ export default function App({ onSalir }) {
 
     /* Lote a medio procesar: se OFRECE retomar, nunca se retoma solo. Reanudar
        algo que gasta dinero sin permiso es peor que no reanudarlo. */
+    if (!vigente()) return;
     setRetomar(null);
     try {
       const g = await storage.get(Lote.claveEstado(id));
@@ -1755,6 +1771,14 @@ export default function App({ onSalir }) {
     if (partes.length) setAviso({ tipo: hayTecho ? "err" : "ok", texto: partes.join(" ") });
 
     const estado = Lote.estadoNuevo(lineas, excluidasReporte);
+    /* ARRASTRE de lo que sigue esperando. Sin esto, empezar una tanda nueva
+       —que es lo que hace la resolución masiva al reenviar un grupo— borraba
+       las pendientes de los demás grupos y las categorías que la compuerta
+       retenía. Trabajo ya pagado, perdido por pulsar un botón. Ver
+       Lote.pendientesQueSiguenVivas. */
+    let previoEstado = null;
+    try { const g = await storage.get(Lote.claveEstado(wsId)); previoEstado = g && g.value ? JSON.parse(g.value) : null; } catch (e) {}
+    estado.pendientes = Lote.pendientesQueSiguenVivas(previoEstado, lineas);
     estado.datosFila = datosFila;   // costo/margen/categoría/precioVenta de la plantilla, por índice
     /* Fase 6.5 (corrección 4): el proceso toma posesión de la lista -> se LIMPIA
        el borrador y la lista en pantalla. El excedente NO se pierde: vive en

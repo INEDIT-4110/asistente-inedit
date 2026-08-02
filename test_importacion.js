@@ -222,6 +222,35 @@
   }
 
   /* --------------------------------------------------------------------------
+     ARRASTRE DE PENDIENTES AL EMPEZAR OTRA TANDA.
+     La resolución masiva reenvía UN grupo y arranca un lote nuevo. Si el estado
+     nuevo nace vacío, las pendientes de los demás grupos —y las categorías que
+     la compuerta retiene— desaparecen. Con 320 grupos reales, resolver el
+     primero borraba los otros 319 y las 45 categorías por aprobar pasaban a
+     «ninguna»: trabajo ya pagado, perdido por pulsar un botón.
+  -------------------------------------------------------------------------- */
+  {
+    const previo = { pendientes: [
+      { i: 1, linea: "LIJA #100", dimensionFaltante: "material" },
+      { i: 2, linea: "TUBO PVC 1\"", dimensionFaltante: "medida" },
+      { i: 3, linea: "CLAVO 2\"", dimensionFaltante: "categoria_nueva_propuesta", categoriaPropuesta: "CLAVOS" },
+    ] };
+    const vivas = L.pendientesQueSiguenVivas(previo, ["TUBO PVC 1\" — medida 1\""]);
+    ok("la pendiente cuya línea NO va en esta tanda se conserva", vivas.length === 2);
+    ok("la categoría retenida por la compuerta sobrevive al lote nuevo",
+      vivas.some((p) => p.dimensionFaltante === "categoria_nueva_propuesta"));
+    ok("la que SÍ se reenvía no se arrastra (volvería duplicada)",
+      !vivas.some((p) => /TUBO PVC/.test(p.linea)));
+    ok("lo arrastrado queda marcado como de otra tanda", vivas.every((p) => p.deOtraTanda === true));
+    ok("sin estado previo no arrastra nada y no revienta",
+      L.pendientesQueSiguenVivas(null, ["X"]).length === 0 && L.pendientesQueSiguenVivas({}, ["X"]).length === 0);
+    /* La comparación pliega acentos y espacios, igual que el resto del módulo:
+       si no, la misma línea reenviada se arrastraría además de reprocesarse. */
+    ok("reconoce la línea reenviada aunque cambien acentos o espacios",
+      L.pendientesQueSiguenVivas({ pendientes: [{ linea: "TUBÓN  PVC" }] }, ["TUBON PVC"]).length === 0);
+  }
+
+  /* --------------------------------------------------------------------------
      VOCABULARIO CERRADO DE `dimensionFaltante`.
      RULE_BASE se lo exige al modelo; el cliente no lo comprobaba. En las 728 de
      Ferretería llegaron 1 `diferenciador` (a medias) y 10 sin declarar, y las 11
