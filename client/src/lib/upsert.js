@@ -21,14 +21,7 @@
    Módulo PURO: sin React, sin red.
    ============================================================================ */
 import { decidirUpsert, fusionar, conId } from "./identidad.js";
-
-/* El validador congelado descarta del catálogo los productos cuyo `id` sea
-   igual al `selfId` que se le pasa. Con los dos en `undefined` —el caso de un
-   producto recién armado desde una fila, que todavía no tiene `id`— el filtro
-   descartaba el catálogo ENTERO y no veía ni un duplicado: daba «válido» a una
-   referencia repetida. Se le pasa un centinela que ningún producto puede tener,
-   para que no elimine a nadie por accidente. */
-const NADIE = "__ningun-producto__";
+import { revisar, conObservaciones } from "./revision.js";
 
 /* Campos que una fila de plantilla puede traer. El ID no está: no se fusiona. */
 export const CAMPOS = [
@@ -59,7 +52,7 @@ export function filaAProducto(fila) {
    congelado— para que este módulo no dependa de él ni lo duplique.
 ---------------------------------------------------------------------------- */
 export function planear(filas, catalogo, opciones = {}) {
-  const { validarDuro, aprobadas = [], azar } = opciones;
+  const { validarDuro, avisosDe, azar } = opciones;
   const existentes = new Map();
   for (const p of (catalogo || [])) if (p && p.idInterno) existentes.set(String(p.idInterno), p);
 
@@ -82,29 +75,30 @@ export function planear(filas, catalogo, opciones = {}) {
     if (d.accion === "actualizar") {
       const { producto, cambios } = fusionar(d.actual, entrante, CAMPOS);
       if (!cambios.length) { plan.sinCambio.push({ linea, idInterno: d.id, nombre: d.actual.nombre }); continue; }
-      /* Se valida contra el catálogo SIN este producto: si no, choca consigo
+      /* Se revisa contra el catálogo SIN este producto: si no, choca consigo
          mismo por su propia referencia y nada se podría actualizar nunca. */
-      if (typeof validarDuro === "function") {
-        const otros = base.filter((x) => String(x.idInterno) !== String(d.id));
-        const v = validarDuro(producto, otros, NADIE);
-        if (!v.ok) { plan.rechazados.push({ linea, fila, motivo: v.errores[0], dureza: "bloquea" }); continue; }
-      }
-      base = base.map((x) => (String(x.idInterno) === String(d.id) ? producto : x));
-      plan.actualizados.push({ linea, idInterno: d.id, nombre: producto.nombre, anterior: d.actual, producto, cambios });
+      const otros = base.filter((x) => String(x.idInterno) !== String(d.id));
+      const rev = revisar(producto, otros, { validar: validarDuro, avisosDe });
+      if (!rev.ok) { plan.rechazados.push({ linea, fila, motivo: rev.motivo, dureza: "bloquea" }); continue; }
+      const final = conObservaciones(producto, rev.observaciones);
+      base = base.map((x) => (String(x.idInterno) === String(d.id) ? final : x));
+      plan.actualizados.push({ linea, idInterno: d.id, nombre: final.nombre, anterior: d.actual,
+        producto: final, cambios, observaciones: rev.observaciones });
       continue;
     }
 
-    /* Nuevo: nombre y categoría son reglas duras; sin ellas no entra. */
+    /* Nuevo. El nombre vacío se ataja aquí y no en la revisión porque el
+       mensaje tiene que hablar de la FILA, que es lo que el dueño está
+       mirando, no de un producto que todavía no existe. */
     if (!String(entrante.nombre || "").trim()) {
       plan.rechazados.push({ linea, fila, motivo: "La fila no tiene nombre.", dureza: "bloquea" }); continue;
     }
-    if (typeof validarDuro === "function") {
-      const v = validarDuro(entrante, base, NADIE);
-      if (!v.ok) { plan.rechazados.push({ linea, fila, motivo: v.errores[0], dureza: "bloquea" }); continue; }
-    }
-    const conIdNuevo = conId(entrante, azar);
+    const rev = revisar(entrante, base, { validar: validarDuro, avisosDe });
+    if (!rev.ok) { plan.rechazados.push({ linea, fila, motivo: rev.motivo, dureza: "bloquea" }); continue; }
+    const conIdNuevo = conObservaciones(conId(entrante, azar), rev.observaciones);
     base = [conIdNuevo, ...base];
-    plan.nuevos.push({ linea, idInterno: conIdNuevo.idInterno, nombre: conIdNuevo.nombre, producto: conIdNuevo });
+    plan.nuevos.push({ linea, idInterno: conIdNuevo.idInterno, nombre: conIdNuevo.nombre,
+      producto: conIdNuevo, observaciones: rev.observaciones });
   }
 
   plan.resumen = {
@@ -114,6 +108,9 @@ export function planear(filas, catalogo, opciones = {}) {
     sinCambio: plan.sinCambio.length,
     rechazados: plan.rechazados.length,
     campos: plan.actualizados.reduce((a, x) => a + x.cambios.length, 0),
+    /* Cuántos ENTRAN arrastrando algo que revisar. No son rechazados: son
+       trabajo pendiente sobre productos que ya están guardados. */
+    observados: [...plan.nuevos, ...plan.actualizados].filter((x) => x.observaciones && x.observaciones.length).length,
   };
   return plan;
 }
@@ -134,6 +131,7 @@ export function vistaPrevia(plan, tope = 12) {
     r.filas + " filas: " + r.nuevos + " nuevos · " + r.actualizados + " actualizados ("
       + r.campos + " campos) · " + r.sinCambio + " sin cambio · " + r.rechazados + " rechazados",
   ];
+  if (r.observados) l.push("  " + r.observados + " entran con algo que revisar (no se pierde ninguno).");
   for (const a of plan.actualizados.slice(0, tope)) {
     l.push("  " + a.nombre + ": " + a.cambios.map((c) => c.campo + " «" + c.de + "» → «" + c.a + "»").join(" · "));
   }

@@ -110,6 +110,29 @@ const ok = (n, c, x) => { if (c) { pass++; console.log("  ✓ " + n); } else { f
     ok("y nombra las rechazadas con su línea", /RECHAZADA línea 3/.test(t));
   }
 
+  console.log("— LO DE FORMA NO CUESTA EL PRODUCTO —");
+  {
+    /* Una referencia con un espacio de más: antes costaba la fila entera. */
+    const plan = U.planear([{ descripcion: "GRIFO LAVAMANOS", referencia: "GR LV-1", categoria: "GRIFERÍA" }],
+      [], { azar, validarDuro: validar });
+    ok("la fila entra igual", plan.resumen.nuevos === 1 && plan.resumen.rechazados === 0);
+    ok("con la observación pegada al producto", (plan.nuevos[0].producto.observaciones || [])[0].id === "referencia-con-espacios");
+    ok("y el plan dice cuántas entran con algo que revisar", plan.resumen.observados === 1);
+    ok("la vista previa lo dice sin llamarlo error", /entran con algo que revisar/.test(U.vistaPrevia(plan)));
+    /* Pero una colisión de verdad sigue costándola. */
+    const choque = U.planear([{ descripcion: "GRIFO", referencia: "TB-PVC-1", categoria: "C" }],
+      catalogo, { azar, validarDuro: validar });
+    ok("una referencia repetida sí sigue bloqueando", choque.resumen.rechazados === 1);
+  }
+  {
+    /* Reimportar el producto ya corregido tiene que DESPEGAR la observación. */
+    const conObs = [{ idInterno: ID_A, nombre: "TUBO PVC", referencia: "TB PVC 1",
+      categoria: "C", observaciones: [{ id: "referencia-con-espacios", texto: "x" }] }];
+    const plan = U.planear([{ idInterno: ID_A, referencia: "TB-PVC-1" }], conObs, { azar, validarDuro: validar });
+    ok("corregida la referencia, la marca vieja no se queda pegada",
+      plan.actualizados[0].producto.observaciones === undefined, plan.actualizados[0].producto.observaciones);
+  }
+
   console.log("— CASOS BORDE —");
   {
     ok("lista vacía da un plan que cuadra", U.planCuadra(U.planear([], catalogo, { azar })));
