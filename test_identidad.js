@@ -176,6 +176,29 @@ ok("ningún 500 de kv responde sin registrar el error real",
 ok("el registro del 500 lleva el código de Postgres y NUNCA el valor guardado",
   /e\.code/.test(kv) && !/console\.error\([^)]*jsonText/.test(kv));
 
+/* ----------------------------------------------------------------------------
+   LOS CAMPOS DE FORMULARIO TAMBIÉN CAMBIAN CON EL MODO.
+   El modo oscuro se quedaba a medias en ellos: 33 de los 41 input/select/
+   textarea no fijaban color ni fondo, así que el navegador los pintaba con sus
+   valores por defecto — campo blanco con letra clara, invisible. Se vio al
+   editar un producto en la lista y en el buscador del catálogo.
+   La cura es UNA regla global, no 33 estilos sueltos: un parche por campo se
+   desincroniza, y el campo que se añada mañana nacería roto otra vez.
+---------------------------------------------------------------------------- */
+ok("hay una regla global que da color y fondo a los campos",
+  /\n\s*input, select, textarea \{[^}]*background: var\(--sup\)[^}]*color: var\(--texto\)/.test(app));
+ok("las opciones del desplegable nativo también (se pintan fuera de la página)",
+  /select option \{[^}]*background: var\(--sup\)[^}]*color: var\(--texto\)/.test(app));
+ok("el navegador sabe de qué color pintar flechas, cursor y scroll",
+  /:root \{ color-scheme: light; \}/.test(app) && /data-tema="bodega"\] \{ color-scheme: dark; \}/.test(app));
+ok("las casillas no heredan fondo de campo (quedarían como un rectángulo)",
+  /input\[type="checkbox"\], input\[type="radio"\] \{ background: none/.test(app));
+ok("el texto de sugerencia usa el color secundario del tema",
+  /::placeholder \{ color: var\(--texto-2\)/.test(app));
+/* Y que no vuelva el apaño: un color fijo dentro de un campo es el bug otra vez. */
+ok("ningún campo lleva un color fijo en su estilo (era el apaño del mismo bug)",
+  !/style=\{\{ color: "#000" \}\}/.test(app));
+
 /* La regla que motivó separar los dos cianes. */
 ok("negro sobre cian puro pasa AA (" + r2("#000000", "#07C7E7") + ":1)", r2("#000000", "#07C7E7") >= AA);
 ok("blanco sobre cian puro NO pasa (" + r2("#FFFFFF", "#07C7E7") + ":1) — por eso el texto encima del cian es negro",
