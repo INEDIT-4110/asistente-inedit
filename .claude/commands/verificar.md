@@ -1,5 +1,5 @@
 ---
-description: Las baterías (once hoy) + neutralidad ERP + .env fuera del repo. El checklist obligatorio antes de subir nada.
+description: Las baterías (veintiuna hoy) + neutralidad ERP + .env fuera del repo. El checklist obligatorio antes de subir nada.
 allowed-tools: Bash(npm *), Bash(grep *), Bash(git *), Bash(node *)
 ---
 

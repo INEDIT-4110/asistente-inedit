@@ -1,6 +1,6 @@
 ---
 name: verificacion-pre-merge
-description: Checklist obligatorio antes de commitear, subir o fusionar cualquier cambio del Asistente INEDIT. Úsala antes de un push, antes de abrir o fusionar un PR, o cuando termines un bloque de trabajo y creas que está listo. Verifica las baterías de pruebas (hoy once: validador, paridad, calculadora, clasificación, papelera, inventario, importación, identidad, modelos, límites, categorías), la neutralidad ERP y que ningún secreto se cuele al repo. Si algo falla, NO se sube: se arregla primero.
+description: Checklist obligatorio antes de commitear, subir o fusionar cualquier cambio del Asistente INEDIT. Úsala antes de un push, antes de abrir o fusionar un PR, o cuando termines un bloque de trabajo y creas que está listo. Verifica las baterías de pruebas (hoy veintiuna: validador, paridad, calculadora, clasificación, papelera, inventario, importación, identidad, modelos, límites, categorías, procedencia, precio faltante, ID permanente, bitácora, plantilla ERP, upsert, revisión, edición, precio fijado, estreno), la neutralidad ERP y que ningún secreto se cuele al repo. Si algo falla, NO se sube: se arregla primero.
 ---
 
 # Verificación previa a fusionar
@@ -15,7 +15,7 @@ npm test && grep -ri "alegra" client/ server/ ; git status --short
 
 ## Qué debe salir
 
-**1 · Las baterías — `npm test`, código de salida 0** (hoy once; la lista crece por fase)
+**1 · Las baterías — `npm test`, código de salida 0** (hoy veintiuna; la lista crece por fase)
 
 | Batería | Esperado | Qué protege |
 |---|---|---|
