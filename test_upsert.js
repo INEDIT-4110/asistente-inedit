@@ -181,6 +181,33 @@ const ok = (n, c, x) => { if (c) { pass++; console.log("  ✓ " + n); } else { f
     ok("y uno nulo no revienta", U.categoriasPropuestas(null).length === 0);
   }
 
+  console.log("— LA ORTOGRAFÍA FIJADA MANDA SOBRE LA DEL ARCHIVO —");
+  {
+    /* El caso medido: el archivo del ERP trae la categoría sin tilde y el
+       catálogo ya la tiene con tilde. Es la MISMA categoría escrita peor; sin
+       esto, reimportar deshacía el renombre en silencio (22 productos). */
+    const cat = [{ idInterno: ID_A, nombre: "ACOPLE 60CM", referencia: "AC-60",
+      categoria: "GRIFERÍA LAVAMANOS", familia: "PLOMERÍA Y TUBERÍA" }];
+    const fijada = (campo, v) => {
+      const pliega = (s) => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase();
+      const ya = cat.map((p) => p[campo]).find((x) => x && pliega(x) === pliega(v));
+      return ya || v;
+    };
+    const opts = { azar, validarDuro: validar, fijada };
+    const plan = U.planear([{ idInterno: ID_A, categoria: "GRIFERIA LAVAMANOS" }], cat, opts);
+    ok("reimportar sin tilde NO cuenta como cambio", plan.resumen.sinCambio === 1, plan.resumen);
+    ok("y no reescribe la categoría", plan.resumen.actualizados === 0);
+    /* Pero un cambio REAL de categoría sigue pasando: no es una variante. */
+    const real = U.planear([{ idInterno: ID_A, categoria: "GRIFERÍA LAVAPLATOS" }], cat, opts);
+    ok("cambiar de verdad de categoría sí se aplica", real.resumen.actualizados === 1, real.resumen);
+    ok("la familia se protege igual", U.planear([{ idInterno: ID_A, familia: "PLOMERIA Y TUBERIA" }], cat, opts).resumen.sinCambio === 1);
+    ok("sin `fijada` inyectada, se comporta como antes",
+      U.planear([{ idInterno: ID_A, categoria: "GRIFERIA LAVAMANOS" }], cat, { azar, validarDuro: validar }).resumen.actualizados === 1);
+    ok("un producto nuevo también nace con la ortografía fijada",
+      U.planear([{ descripcion: "OTRO ACOPLE", referencia: "AC-61", categoria: "GRIFERIA LAVAMANOS" }], cat, opts)
+        .nuevos[0].producto.categoria === "GRIFERÍA LAVAMANOS");
+  }
+
   console.log("— CASOS BORDE —");
   {
     ok("lista vacía da un plan que cuadra", U.planCuadra(U.planear([], catalogo, { azar })));

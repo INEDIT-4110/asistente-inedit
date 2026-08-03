@@ -1852,6 +1852,16 @@ export default function App({ onSalir }) {
         /* La compuerta: una categoría que este negocio no tiene no entra por
            subir un archivo. Las filas quedan retenidas, no perdidas. */
         admitida: (c) => Cat.categoriaAdmitida(catalogo, catAprobadas, c),
+        /* Y la ortografía ya fijada manda sobre la del archivo: un archivo que
+           trae la categoría sin tilde no está pidiendo otra categoría, es la
+           misma escrita peor. Sin esto, reimportar deshacía un renombre en
+           silencio. Para la familia se busca en el propio catálogo, que es
+           donde vive su ortografía —no hay lista de familias aprobadas—. */
+        fijada: (campo, v) => {
+          if (campo === "categoria") return Cat.categoriaEquivalente(catalogo, catAprobadas, v) || v;
+          const k = claveComparacion(v);
+          return catalogo.map((p) => p && p[campo]).find((x) => x && claveComparacion(x) === k) || v;
+        },
       });
       setPlanImport({ plan, filas, aplicando: false });
     };

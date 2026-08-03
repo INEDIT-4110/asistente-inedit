@@ -89,8 +89,37 @@ export function categoriasPropuestas(plan) {
    `validarDuro(producto, base)` lo inyecta quien llama —es el validador
    congelado— para que este módulo no dependa de él ni lo duplique.
 ---------------------------------------------------------------------------- */
+/* ----------------------------------------------------------------------------
+   LA ORTOGRAFÍA YA FIJADA MANDA SOBRE LA DEL ARCHIVO.
+
+   Un archivo que trae «GRIFERIA LAVAMANOS» cuando el catálogo dice «GRIFERÍA
+   LAVAMANOS» NO está pidiendo otra categoría: es la misma, escrita peor. La
+   compuerta la admite —pliega acentos justo para eso, y hace bien— y sin esta
+   corrección el upsert escribía el texto de la fila, deshaciendo en silencio un
+   renombre que alguien había hecho a propósito. Medido: reimportar el archivo
+   del ERP revertía la tilde en 22 productos.
+
+   Así que la ortografía la decide lo que YA está fijado en el catálogo, no el
+   último archivo que entró. Cambiar de verdad de categoría sigue siendo posible
+   —«ACCESORIOS CORTINA» y «ACCESORIOS PARA CORTINA» son textos distintos, no
+   una variante de acentos— y eso sí pasa por la compuerta.
+
+   `fijada(valor)` la inyecta quien llama; sin ella, no se toca nada.
+---------------------------------------------------------------------------- */
+function conOrtografiaFijada(producto, fijada) {
+  if (typeof fijada !== "function") return producto;
+  const p = { ...producto };
+  for (const campo of ["categoria", "familia"]) {
+    const v = String(p[campo] || "").trim();
+    if (!v) continue;
+    const ya = fijada(campo, v);
+    if (ya && ya !== v) p[campo] = ya;
+  }
+  return p;
+}
+
 export function planear(filas, catalogo, opciones = {}) {
-  const { validarDuro, avisosDe, admitida, azar } = opciones;
+  const { validarDuro, avisosDe, admitida, fijada, azar } = opciones;
   const existentes = new Map();
   for (const p of (catalogo || [])) if (p && p.idInterno) existentes.set(String(p.idInterno), p);
 
@@ -101,7 +130,7 @@ export function planear(filas, catalogo, opciones = {}) {
 
   for (let i = 0; i < (filas || []).length; i++) {
     const fila = filas[i];
-    const entrante = filaAProducto(fila);
+    const entrante = conOrtografiaFijada(filaAProducto(fila), fijada);
     const linea = i + 1;
     const d = decidirUpsert(fila, existentes);
 
