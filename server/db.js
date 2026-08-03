@@ -78,6 +78,20 @@ const SQL_USO = `
 `;
 const SQL_USO_INDICE = `CREATE INDEX IF NOT EXISTS uso_ia_negocio_ts_idx ON uso_ia (negocio, ts DESC);`;
 
+/* La columna `empresa` llega DESPUÉS de que la tabla exista en producción, así
+   que `CREATE TABLE IF NOT EXISTS` no la añadiría nunca: hace falta el ALTER.
+   Es idempotente y cuesta nada, así que vive junto al resto del esquema y se
+   ejecuta en el mismo arranque perezoso.
+
+   ¿Por qué `empresa` si ya está `negocio`? Porque `negocio` guarda `ws.id` (el
+   punto de venta), y el techo se cobra por EMPRESA: todas las submarcas de un
+   mismo dueño comparten cuota. Las filas viejas quedan con `empresa` NULL; no
+   se rellenan hacia atrás a propósito (ver `contarUsoHoy`). */
+const SQL_USO_EMPRESA = `ALTER TABLE uso_ia ADD COLUMN IF NOT EXISTS empresa TEXT;`;
+/* El índice del techo. El de (negocio, ts) SE QUEDA: responde otra pregunta
+   —cuánto gasta cada punto de venta— que sigue siendo útil. */
+const SQL_USO_EMPRESA_INDICE = `CREATE INDEX IF NOT EXISTS uso_ia_empresa_ts_idx ON uso_ia (empresa, ts DESC);`;
+
 const esperar = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /* Presupuesto TOTAL de espera por petición. Sin este tope, los reintentos de
@@ -115,7 +129,9 @@ async function crearEsquemaConReintentos(intentos = 8) {
       await pool.query(SQL_TABLA);
       await pool.query(SQL_INDICE);
       await pool.query(SQL_USO);
+      await pool.query(SQL_USO_EMPRESA);
       await pool.query(SQL_USO_INDICE);
+      await pool.query(SQL_USO_EMPRESA_INDICE);
       if (i > 1) console.log("[INEDIT] Base de datos lista (intento " + i + ").");
       return;
     } catch (e) {
@@ -192,18 +208,169 @@ async function fusionar(clave, objetoJson) {
   );
 }
 
+/* ============================================================================
+   RECLAMO DEL LOTE — quién es el dueño, decidido por Postgres.
+   ----------------------------------------------------------------------------
+   El problema: dos pestañas abiertas en el mismo negocio pueden lanzar o
+   retomar el MISMO lote a la vez y procesar cada línea dos veces — duplicando
+   productos y pagando el doble. Ordenar el código del navegador no lo arregla:
+   una pestaña no sabe qué está haciendo la otra. Se arregla donde se cruzan.
+
+   Toda la decisión cabe en UNA sentencia, que es lo que la hace atómica: nadie
+   se puede colar entre "mirar si está libre" y "quedárselo".
+     · Sin conflicto           -> inserta y GANA.
+     · Conflicto, ya vencido   -> lo pisa y GANA.
+     · Conflicto, aún vigente  -> el WHERE es falso, no devuelve fila, PIERDE.
+
+   El CASE sobre `jsonb_typeof` no es adorno: si en esa clave quedara un valor
+   sin `expira` o con algo que no es número, el cast reventaría o daría NULL, y
+   NULL nunca es "< ahora" — el lote quedaría bloqueado PARA SIEMPRE por una
+   fila corrupta. Tratando lo ilegible como vencido, el sistema se recupera solo.
+
+   ⚠ ASIMETRÍA DELIBERADA CON EL TECHO DIARIO — no copiar el criterio de uno al
+   otro. El techo protege DINERO y falla ABIERTO: si el contador no responde se
+   deja pasar, porque negar el producto entero es peor que un sobrepaso pequeño.
+   El reclamo protege INTEGRIDAD y falla CERRADO: si la base no responde NO se
+   concede, porque conceder un reclamo que no se pudo escribir es exactamente lo
+   que haría que dos pestañas se creyeran dueñas a la vez. Distinto bien
+   protegido, distinta forma de fallar.
+   ============================================================================ */
+async function reclamar(clave, duenio, ttlMs) {
+  const ahora = Date.now();
+  const expira = ahora + ttlMs;
+  const { rows } = await consultar(
+    `INSERT INTO kv (k, v, updated_at) VALUES ($1, $2::jsonb, now())
+     ON CONFLICT (k) DO UPDATE
+        SET v = EXCLUDED.v, updated_at = now()
+        WHERE (CASE WHEN jsonb_typeof(kv.v->'expira') = 'number'
+                    THEN (kv.v->>'expira')::bigint
+                    ELSE 0 END) < $3
+     RETURNING v`,
+    [clave, JSON.stringify({ duenio, expira, desde: ahora }), ahora]
+  );
+  if (rows.length) return { ganado: true, valor: rows[0].v };
+  // Se perdió: se lee quién lo tiene para poder explicarlo en castellano.
+  const actual = await consultar("SELECT v FROM kv WHERE k = $1", [clave]);
+  return { ganado: false, valor: actual.rows.length ? actual.rows[0].v : null };
+}
+
+/* Renovar (latido). Solo lo consigue quien YA es el dueño: si otro se lo llevó
+   porque este proceso se quedó dormido, el UPDATE no toca ninguna fila y el
+   dueño se entera de que ya no lo es. */
+async function renovar(clave, duenio, ttlMs) {
+  const expira = Date.now() + ttlMs;
+  const { rows } = await consultar(
+    `UPDATE kv SET v = jsonb_set(v, '{expira}', to_jsonb($3::bigint)), updated_at = now()
+      WHERE k = $1 AND v->>'duenio' = $2
+      RETURNING v`,
+    [clave, duenio, expira]
+  );
+  return { renovado: rows.length > 0, valor: rows.length ? rows[0].v : null };
+}
+
+/* Liberar al terminar, para no hacer esperar el TTL entero a la siguiente
+   pestaña. Solo borra SU propio reclamo: si ya se lo llevó otro, no se lo quita. */
+async function liberar(clave, duenio) {
+  const { rows } = await consultar(
+    `DELETE FROM kv WHERE k = $1 AND v->>'duenio' = $2 RETURNING k`,
+    [clave, duenio]
+  );
+  return { liberado: rows.length > 0 };
+}
+
+/* ============================================================================
+   INVENTARIO — ajuste ATÓMICO del stock (Fase 6).
+   ----------------------------------------------------------------------------
+   El stock cambia por incremento/decremento, NO reescribiendo el producto
+   entero: dos ventas simultáneas se pisarían (mismo bug que `fusionar` resolvió
+   para el aprendizaje). Todo cabe en UNA sentencia sobre SOLO el campo
+   `cantidad` — el resto del producto queda intacto, nadie se cuela entre leer y
+   escribir.
+
+   GREATEST(0, …) en AMBAS operaciones: ni ajustar ni fijar pueden dejar una
+   cantidad negativa. `RETURNING anterior/nuevo` deja al cliente avisar "solo
+   quedaban N" cuando un decremento choca contra el 0.
+   ============================================================================ */
+/* ⚠ El `FOR UPDATE` NO es decorativo. Un CTE con `SELECT` normal usa el valor
+   del snapshot al inicio del statement, y en READ COMMITTED dos decrementos
+   simultáneos leerían ambos el MISMO valor viejo -> uno se pierde (el bug de
+   lost-update que esto existe para evitar). Con `FOR UPDATE`, el segundo espera
+   el lock del primero y, al soltarse, RELEE el valor ya actualizado, así que la
+   aritmética se encadena y ninguna venta se pierde. Probado con dos decrementos
+   en Promise.all contra Postgres real. */
+async function ajustarInventario(clave, delta) {
+  const { rows } = await consultar(
+    `WITH prev AS (SELECT COALESCE((v->>'cantidad')::int, 0) AS q FROM kv WHERE k = $1 FOR UPDATE)
+     UPDATE kv
+        SET v = jsonb_set(v, '{cantidad}', to_jsonb(GREATEST(0, prev.q + $2::int))), updated_at = now()
+       FROM prev
+      WHERE kv.k = $1
+     RETURNING prev.q AS anterior, (kv.v->>'cantidad')::int AS nuevo`,
+    [clave, delta | 0]
+  );
+  return rows.length ? { ok: true, anterior: rows[0].anterior, nuevo: rows[0].nuevo } : { ok: false };
+}
+
+async function fijarInventario(clave, valor) {
+  const { rows } = await consultar(
+    `WITH prev AS (SELECT COALESCE((v->>'cantidad')::int, 0) AS q FROM kv WHERE k = $1 FOR UPDATE)
+     UPDATE kv
+        SET v = jsonb_set(v, '{cantidad}', to_jsonb(GREATEST(0, $2::int))), updated_at = now()
+       FROM prev
+      WHERE kv.k = $1
+     RETURNING prev.q AS anterior, (kv.v->>'cantidad')::int AS nuevo`,
+    [clave, valor | 0]
+  );
+  return rows.length ? { ok: true, anterior: rows[0].anterior, nuevo: rows[0].nuevo } : { ok: false };
+}
+
 /* Registro de consumo (solo-añadir). Nunca lanza: si falla, se pierde una
    medición, no la llamada del usuario. */
 async function registrarUso(u) {
   try {
     await consultar(
-      `INSERT INTO uso_ia (negocio, modo, modelo, escalado, entrada, salida, cache_lectura, cache_escritura)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-      [u.negocio, u.modo, u.modelo, !!u.escalado, u.entrada | 0, u.salida | 0, u.cacheLectura | 0, u.cacheEscritura | 0]
+      `INSERT INTO uso_ia (negocio, empresa, modo, modelo, escalado, entrada, salida, cache_lectura, cache_escritura)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [u.negocio, u.empresa || null, u.modo, u.modelo, !!u.escalado, u.entrada | 0, u.salida | 0, u.cacheLectura | 0, u.cacheEscritura | 0]
     );
   } catch (e) {
     console.warn("[INEDIT] No se pudo registrar el consumo:", e.message);
   }
 }
 
-module.exports = { pool, ensureDB, consultar, esTransitorio, fusionar, registrarUso };
+/* ============================================================================
+   CONTEO DEL DÍA — la base del techo diario.
+   ----------------------------------------------------------------------------
+   EL DÍA ES EL DE COLOMBIA, POR NOMBRE DE ZONA. Contar en UTC haría que la
+   cuota se reiniciara a las 7 de la tarde hora local: nadie entendería por qué
+   a media tarde "empieza un día nuevo". Y la zona se declara por NOMBRE
+   (`America/Bogota`), nunca como un desplazamiento fijo de -5 h: hoy Colombia
+   no tiene horario de verano, pero un `-5` escrito a mano seguiría pareciendo
+   correcto y fallaría en silencio el día que eso cambie. Postgres resuelve el
+   nombre en cada consulta con su base de zonas horarias.
+
+   `ts` es TIMESTAMPTZ (un instante absoluto). Se pasa a hora local de Bogotá,
+   se trunca al día, y se devuelve a instante absoluto para comparar con `ts`.
+
+   POR QUÉ SE LEE LA COLUMNA `empresa` Y NO SE DEDUCE DEL NEGOCIO: cada fila
+   guarda la empresa a la que se le cobró EN ESE MOMENTO, y no se reescribe
+   nunca. Si un negocio cambia de empresa, su historial NO se arrastra. Es
+   deliberado: reatribuir el pasado significaría que renombrar la empresa
+   reinicia el techo, y un límite de gasto que se salta editando un campo de
+   texto no es un límite. No "simplificar" esto uniendo con la lista de
+   negocios: rompería justo esa propiedad.
+   ============================================================================ */
+const ZONA = "America/Bogota";
+
+async function contarUsoHoy(empresa) {
+  const { rows } = await consultar(
+    `SELECT count(*)::int AS n
+       FROM uso_ia
+      WHERE empresa = $1
+        AND ts >= (date_trunc('day', now() AT TIME ZONE $2) AT TIME ZONE $2)`,
+    [empresa, ZONA]
+  );
+  return rows.length ? rows[0].n : 0;
+}
+
+module.exports = { pool, ensureDB, consultar, esTransitorio, fusionar, registrarUso, contarUsoHoy, ZONA, reclamar, renovar, liberar, ajustarInventario, fijarInventario };

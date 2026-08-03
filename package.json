@@ -13,7 +13,7 @@
     "dev:server": "nodemon --watch server server/index.js",
     "build": "vite build",
     "start": "node server/index.js",
-    "test": "node test_validador.js && node test_paridad.js && node test_calculadora.js"
+    "test": "node test_validador.js && node test_paridad.js && node test_calculadora.js && node --no-warnings test_clasificacion.js && node --no-warnings test_papelera.js && node --no-warnings test_inventario.js && node --no-warnings test_importacion.js && node --no-warnings test_identidad.js && node --no-warnings test_modelos.js && node --no-warnings test_limites.js && node --no-warnings test_categorias.js && node --no-warnings test_procedencia.js"
   },
   "dependencies": {
     "cookie-session": "^2.1.0",

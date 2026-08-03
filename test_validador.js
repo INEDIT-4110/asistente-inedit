@@ -51,6 +51,17 @@ t("EAN en referencia bloquea", !validar({ nombre: "X", referencia: "770527033251
 t("ref==cb numérico largo bloquea", !validar({ nombre: "X", referencia: "7705270332518", codigoBarras: "7705270332518" }, []).ok);
 t("ref==cb alfanumérico INEDIT es VÁLIDO (el CB refleja la referencia, Parte VI)", validar({ nombre: "X", referencia: "GP-10-PT", codigoBarras: "GP-10-PT" }, []).ok);
 t("Fracción mixta 1/1/2 pasa (18 refs reales EMT)", advertenciasRef({ nombre: "X", referencia: "TB-CD-EMT-SP-1/1/2-GV", nivel: 1 }).length === 0);
+/* NÚMERO MIXTO — IN-05-07 resuelto: forma canónica `<entero>_<num>/<den>`.
+   Aditiva: la de arriba (1/1/2) sigue pasando y no se invalida nada histórico.
+   Se prueban las DOS direcciones — que lo bien formado pase y que lo mal
+   formado siga rechazado — porque un regex nuevo se puede abrir de más sin que
+   ninguna prueba positiva lo note. */
+t("Número mixto canónico 2_1/2 pasa (IN-05-07)", advertenciasRef({ nombre: "X", referencia: "TP-LS-PVC-PR-2_1/2", nivel: 1 }).length === 0);
+t("Número mixto 1_1/2 pasa (equivale a la vieja 1/1/2)", advertenciasRef({ nombre: "X", referencia: "TB-CD-EMT-SP-1_1/2-GV", nivel: 1 }).length === 0);
+t("NEGATIVO: 2_1_2 (sin barra) sigue avisando", advertenciasRef({ nombre: "X", referencia: "TP-LS-2_1_2", nivel: 1 }).length > 0);
+t("NEGATIVO: 2/1_2 (mezcla barra y guion bajo) sigue avisando", advertenciasRef({ nombre: "X", referencia: "TP-LS-2/1_2", nivel: 1 }).length > 0);
+t("NEGATIVO: _1/2 (sin entero) sigue avisando", advertenciasRef({ nombre: "X", referencia: "TP-LS-_1/2", nivel: 1 }).length > 0);
+t("NEGATIVO: 2_1/ (denominador vacío) sigue avisando", advertenciasRef({ nombre: "X", referencia: "TP-LS-2_1/", nivel: 1 }).length > 0);
 t("Calibre compuesto 3x8+8 pasa (7 refs reales CABLE)", advertenciasRef({ nombre: "X", referencia: "CB-AN-TF-PP-3x8+8", nivel: 1 }).length === 0);
 t("Compuesto con calibre 3x4/0+2/0 pasa", advertenciasRef({ nombre: "X", referencia: "CB-TZ-PP-3x4/0+2/0-AM", nivel: 1 }).length === 0);
 t("Guion doble bloquea (caso real BL-RD-IC-EC--5-B-65)", !validar({ nombre: "BALA", referencia: "BL-RD-IC-EC--5-B-65" }, []).ok);

@@ -10,20 +10,37 @@ El **Asistente INEDIT** estandariza productos (nombre oficial + referencia intel
 CLAUDE.md                 ← este archivo (raíz, en MAYÚSCULAS)
 package.json · .gitignore · .env.example · README.md
 validador_v6.js · test_validador.js        ← el estándar ejecutable (no se tocan)
-client/src/App.jsx · client/src/lib/       ← la app React (storage.js · asistente.js)
-server/index.js · server/db.js · server/routes/   ← auth.js · kv.js · asistente.js
-docs/                                      ← documentación (ARRANQUE, SISTEMA_MAESTRO_V1, registros/)
+calculadora_margen.js · test_calculadora.js ← el motor de precio (no se tocan)
+test_paridad.js · test_clasificacion.js · test_papelera.js · test_inventario.js · test_importacion.js · test_identidad.js · test_modelos.js · test_limites.js · test_categorias.js  ← baterías que sí crecen por fase
+client/src/App.jsx · client/src/lib/       ← la app React. lib/: storage · asistente · planes · prevuelo · plantillas · producto · precio · clasificacion · lote · papelera · inventario · categorias
+server/index.js · server/db.js · server/planes.js · server/techo.js · server/modelos.js · server/limites.js · server/routes/  ← routes: auth · kv · asistente · uso · salud
+docs/                                      ← documentación (ARRANQUE, SISTEMA_MAESTRO, ESPECIFICACION_CALCULADORA, registros/)
+.claude/skills/ · .claude/commands/        ← herramientas del equipo (SÍ van a git)
 ```
 **Raíz = lo ejecutable · `docs/` = lo que se lee.** Los archivos nuevos siguen esa lógica: código a su carpeta, documentos a `docs/`, bitácoras a `docs/registros/`.
+
+### Las dos carpetas `.claude` — no confundirlas
+| Carpeta | Qué es | ¿Va a git? |
+|---|---|---|
+| **`.claude/`** (con punto, **dentro del repo**) | Herramientas **compartidas por el equipo**: `skills/` (guías que Code activa solo) y `commands/` (atajos `/diagnostico`, `/verificar`, `/pr-borrador`, `/mantenimiento-proyecto`). Quien clone el repo las tiene. | **Sí.** Se versiona y se revisa como el código. *(Excepción: `.claude/settings.local.json` está en `.gitignore` — son preferencias de cada máquina.)* |
+| **`~/.claude/`** (en la carpeta de usuario) | La **memoria automática personal** de cada máquina y su configuración local. | **Nunca.** Está fuera del repo; no se sube ni se comparte. |
+
+**Criterio para crear una skill nueva** (no es libre): solo se justifica si (a) se va a repetir en casi **cada** sesión futura, y (b) ahorra más tokens extraída que escrita en prosa. Si no cumple **ambas**, va como línea en el Registro de Mejoras, no como skill. Mantener el total entre **8 y 12**. La auditoría periódica la corre el comando `/mantenimiento-proyecto` — y **por juicio, no por telemetría**: Claude Code no expone cuántas veces se disparó cada skill, así que la regla de "eliminar la no usada en 30 días" se estima y se **marca para decisión**, nunca se auto-elimina. (Mantener una skill al día es una acción deliberada; por eso es comando, no skill.)
 
 ## Reglas permanentes (NO se rompen)
 - **Español** en todo (código, comentarios, UI, documentos).
 - **ERP-neutral:** en el código y los documentos del sistema nunca se nombra la plataforma contable; siempre se dice "ERP". El `grep -ri` del nombre de esa plataforma sobre `client/` y `server/` debe dar **0**.
-- **No romper el validador:** `node test_validador.js` = **36 ✓ / 0 ✗**. No se modifica `validador_v6.js` ni `test_validador.js`.
+- **No romper el validador:** `node test_validador.js` = **42 ✓ / 0 ✗** (eran 36 hasta IN-05-07). `validador_v6.js` y `test_validador.js` siguen **congelados**: no se tocan dentro de otro trabajo, nunca de refilón. Se abren **solo** con autorización explícita del dueño, y entonces el cambio es **aditivo** (nunca deja de reconocer lo que ya reconocía, porque hay referencias reales en producción), se muestra el **diff y el MD5 antes/después**, se añade al menos un **caso dorado negativo** (que lo mal formado siga rechazado), y se corre `test_paridad.js` **explícitamente** para confirmar que el gemelo inline de `App.jsx` no divergió. Ocurrió una vez: el número mixto `2_1/2` (IN-05-07), 2026-07-30.
 - **No tocar la lógica del estándar** (Ñ conservada en la referencia, valores sin unidad, Kelvin a 2 dígitos, rango con `/`, sinónimos, diccionario, orden del nombre). El despliegue **envuelve** la app; no reescribe el estándar.
 - **Secretos solo en variables de Railway**, nunca en el repo. `.env` va en `.gitignore`; verificar con `git status` que nunca aparezca.
 - **Una sola fuente de verdad:** tras el port, el asistente vive **solo** en `client/src/App.jsx`. No mantener copias paralelas del mismo código.
 - **Asistente congelado en V1.** Disciplina: **muestra el plan y espera el OK antes de construir**.
+- **Ninguna categoría entra sin aprobación (COMPUERTA, Partes XVI y XVIII).** Cuando el asistente propone una categoría que no existe, el producto **NO se guarda**: queda pendiente hasta que el dueño la apruebe, renombre o fusione. Vale en chat y en lote, en todos los negocios. Medido: la misma tanda corrida dos veces daba vocabularios distintos — sin compuerta el idioma del catálogo lo decide el azar.
+- **Escritura segura — "mover no puede perder".** Principio permanente con **tres sabores**, ya repetido en aprendizaje, papelera e inventario; regla para toda escritura nueva:
+  1. **Mover entre dos claves:** cuando un dato se traslada (`cat:`→`trash:` al borrar, `trash:`→`cat:` al restaurar, o cualquier mover futuro), se **escribe en el destino seguro ANTES de borrar del origen**. Si el segundo paso falla, el dato queda visible en ambos lados (corregible), nunca perdido.
+  2. **Efecto secundario aislado:** todo lo que ocurre DESPUÉS de una escritura exitosa (aprender, calcular precio, guardar progreso del lote, guardar borrador) va **aislado** — su fallo no puede deshacer ni negar la escritura que sí ocurrió, ni marcar como error una línea ya guardada.
+  3. **Contador concurrente atómico:** un valor que dos sesiones pueden mover a la vez (inventario) se ajusta en **una sola sentencia** de Postgres con `FOR UPDATE` y `GREATEST(0,…)`, **nunca** leer-modificar-escribir — que pierde el update de la otra sesión. Medido: sin `FOR UPDATE`, 6/8 corridas concurrentes pierden un decremento; con él, 8/8 correctas.
+  - Aplicado en las Fases 2b, 3, 4b, 5 y 6; y en la 6.5 (borrador del lote, excedente retomable).
 
 ## Índice de archivos — lee SOLO lo que la tarea necesite
 | Ruta | Qué contiene | Cuándo leerlo |
@@ -37,6 +54,9 @@ docs/                                      ← documentación (ARRANQUE, SISTEMA
 | `docs/ESPECIFICACION_CALCULADORA.md` | Decisiones de la calculadora: las 3 vías, qué hace cada función, correcciones vs el Excel, perecederos y confidencialidad. | Antes de integrar la calculadora al asistente. |
 | `docs/registros/Registro_Mejoras_Sistema_INEDIT_v6.md` | Bitácora de la v6: qué se corrigió, calibraciones, decisiones, hallazgos de migración. Aquí crecen v7, v8… | Para entender el **porqué** de una decisión, o al versionar. |
 | `docs/SISTEMA_MAESTRO_V1.md` | El estándar corporativo completo: las 19 partes (clasificación, nombre, referencia, identidad, normas). **Documento muy largo.** | **SOLO** para el detalle de una parte o regla puntual — busca la parte concreta. **No leer entero. No se necesita para el despliegue.** |
+| `.claude/skills/verificacion-pre-merge/` | Checklist obligatorio antes de subir: tres baterías, neutralidad ERP, `.env` fuera. | Code la activa solo antes de un push o un PR. |
+| `.claude/skills/clasificacion-inedit/` | Reglas de familia/categoría, sinónimos y referencia, separadas entre **estables** (aplicar directo) y **en reforma** (Partes IV, VI/VII, X — verificar contra el Sistema Maestro antes de aplicar en un caso límite). | Code la activa sola al tocar clasificación, sinónimos, reutilización antes de inventar, o `auditarCatalogo()`. |
+| `.claude/commands/` | Atajos: `/diagnostico` (estado real antes de tocar nada), `/verificar` (las tres baterías + neutralidad + `.env`), `/pr-borrador` (commit + push de `dev` + PR en borrador). | Al empezar, al terminar un bloque, y al cerrar trabajo. |
 | `docs/` (otros) · catálogo `.xlsx` | Documentación de apoyo · catálogo real (~1.441 productos). | Solo si la tarea lo pide explícitamente, o para **probar** con datos reales. |
 
 ## Despliegue (resumen; el detalle vive en el ARRANQUE)

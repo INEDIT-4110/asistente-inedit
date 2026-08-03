@@ -1,6 +1,8 @@
 const express = require("express");
 const crypto = require("crypto");
 
+const { limitar, devolver, claveDe } = require("../limites");
+
 const router = express.Router();
 
 /* ============================================================================
@@ -40,6 +42,10 @@ function login(req, res) {
   if (!igualSeguro(password, esperada)) {
     return res.status(401).json({ error: "Contraseña incorrecta." });
   }
+  /* El intento ACERTADO se devuelve a la cuota: quien sabe la contraseña no
+     debe quedarse sin margen por haberse equivocado antes. Solo los fallos
+     consumen el presupuesto de fuerza bruta. */
+  devolver("login", claveDe(req));
   req.session.authed = true;
   req.session.desde = Date.now();
   // Fase 2: req.session.user = { id, empresa, rol };
@@ -63,8 +69,26 @@ function requireSession(req, res, next) {
   return res.status(401).json({ error: "Sesión requerida." });
 }
 
-router.post("/login", login);
+/* ¿Puede esta sesión tocar claves con este prefijo?
+   HOY: sí — el login de Fase 1 es una contraseña de equipo, así que todos los
+   que entran son el mismo usuario y la interfaz ya les deja cambiar a cualquier
+   negocio. No hay identidad de empresa en la sesión contra la que validar, y
+   fingir una restricción aquí no protegería nada.
+   FASE 2 (cuentas por persona): esta función pasa a comprobar que el prefijo
+   pertenece a la empresa de req.session.user. Es el ÚNICO sitio que hay que
+   cambiar — por eso vive aquí, con el resto de la autorización, y no repartida
+   por las rutas. */
+function prefijoPermitido(req, prefijo) {
+  if (typeof prefijo !== "string" || !prefijo) return false;
+  // Fase 2: return prefijo.startsWith("cat:" + req.session.user.empresa) || ...
+  return true;
+}
+
+/* LÍMITE EN EL LOGIN. La contraseña es UNA y compartida: sin esto, probarla por
+   fuerza bruta es gratis. 10 intentos por 15 minutos por origen — suficiente
+   para equivocarse varias veces, inviable para adivinar. */
+router.post("/login", limitar("login"), login);
 router.post("/logout", logout);
 router.get("/session", session);
 
-module.exports = { router, requireSession };
+module.exports = { router, requireSession, prefijoPermitido };
