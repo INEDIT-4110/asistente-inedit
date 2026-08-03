@@ -47,16 +47,54 @@ export function filaAProducto(fila) {
 }
 
 /* ----------------------------------------------------------------------------
+   LA COMPUERTA DE CATEGORÍAS, también aquí.
+
+   Una categoría que no existe todavía no entra por la puerta de atrás. Vale en
+   el chat, vale en el lote y tiene que valer en la importación: si no, quien
+   quiera saltarse la aprobación solo tiene que subir un archivo. La diferencia
+   con las otras dos puertas es de dónde viene la propuesta —aquí la escribió el
+   dueño en su archivo, no la inventó la IA—, así que la fila no se pierde: se
+   RETIENE hasta que él la apruebe, renombre o fusione.
+
+   Sin categoría no es lo mismo que con una categoría nueva: lo primero no hay
+   nada que aprobar, es un dato que falta. Se rechaza y se dice.
+
+   `admitida(categoria)` la inyecta quien llama —es `Cat.categoriaAdmitida`—
+   para no atar este módulo a la forma en que se guarda el vocabulario aprobado.
+---------------------------------------------------------------------------- */
+function puertaCategoria(producto, admitida) {
+  if (typeof admitida !== "function") return null;
+  const c = String((producto && producto.categoria) || "").trim();
+  if (!c) return { cubo: "rechazados", dato: { motivo: "La fila no tiene categoría.", dureza: "bloquea" } };
+  if (admitida(c)) return null;
+  return { cubo: "pendientes", dato: { categoria: c,
+    motivo: "La categoría «" + c + "» todavía no existe en este negocio. Apruébala, renómbrala o fúndela con una que ya tengas." } };
+}
+
+/* Las categorías nuevas que trae el archivo, con cuántos productos esperan por
+   cada una: es lo que se le muestra al dueño para que decida de una sola vez. */
+export function categoriasPropuestas(plan) {
+  const mapa = new Map();
+  for (const p of ((plan && plan.pendientes) || [])) {
+    if (!mapa.has(p.categoria)) mapa.set(p.categoria, { categoria: p.categoria, cuantos: 0, ejemplo: "" });
+    const e = mapa.get(p.categoria);
+    e.cuantos++;
+    if (!e.ejemplo) e.ejemplo = (p.producto && p.producto.nombre) || "";
+  }
+  return [...mapa.values()].sort((a, b) => b.cuantos - a.cuantos || a.categoria.localeCompare(b.categoria));
+}
+
+/* ----------------------------------------------------------------------------
    PLANEAR. No escribe nada: devuelve qué pasaría con cada fila y por qué.
    `validarDuro(producto, base)` lo inyecta quien llama —es el validador
    congelado— para que este módulo no dependa de él ni lo duplique.
 ---------------------------------------------------------------------------- */
 export function planear(filas, catalogo, opciones = {}) {
-  const { validarDuro, avisosDe, azar } = opciones;
+  const { validarDuro, avisosDe, admitida, azar } = opciones;
   const existentes = new Map();
   for (const p of (catalogo || [])) if (p && p.idInterno) existentes.set(String(p.idInterno), p);
 
-  const plan = { nuevos: [], actualizados: [], sinCambio: [], rechazados: [] };
+  const plan = { nuevos: [], actualizados: [], sinCambio: [], rechazados: [], pendientes: [] };
   /* Base viva: los nuevos se van sumando para que el validador vea el choque
      entre dos filas de la MISMA importación, no solo contra lo ya guardado. */
   let base = (catalogo || []).slice();
@@ -80,6 +118,8 @@ export function planear(filas, catalogo, opciones = {}) {
       const otros = base.filter((x) => String(x.idInterno) !== String(d.id));
       const rev = revisar(producto, otros, { validar: validarDuro, avisosDe });
       if (!rev.ok) { plan.rechazados.push({ linea, fila, motivo: rev.motivo, dureza: "bloquea" }); continue; }
+      const puerta = puertaCategoria(producto, admitida);
+      if (puerta) { plan[puerta.cubo].push({ linea, fila, ...puerta.dato, producto }); continue; }
       const final = conObservaciones(producto, rev.observaciones);
       base = base.map((x) => (String(x.idInterno) === String(d.id) ? final : x));
       plan.actualizados.push({ linea, idInterno: d.id, nombre: final.nombre, anterior: d.actual,
@@ -95,6 +135,8 @@ export function planear(filas, catalogo, opciones = {}) {
     }
     const rev = revisar(entrante, base, { validar: validarDuro, avisosDe });
     if (!rev.ok) { plan.rechazados.push({ linea, fila, motivo: rev.motivo, dureza: "bloquea" }); continue; }
+    const puerta = puertaCategoria(entrante, admitida);
+    if (puerta) { plan[puerta.cubo].push({ linea, fila, ...puerta.dato, producto: entrante }); continue; }
     const conIdNuevo = conObservaciones(conId(entrante, azar), rev.observaciones);
     base = [conIdNuevo, ...base];
     plan.nuevos.push({ linea, idInterno: conIdNuevo.idInterno, nombre: conIdNuevo.nombre,
@@ -107,6 +149,7 @@ export function planear(filas, catalogo, opciones = {}) {
     actualizados: plan.actualizados.length,
     sinCambio: plan.sinCambio.length,
     rechazados: plan.rechazados.length,
+    pendientes: plan.pendientes.length,
     campos: plan.actualizados.reduce((a, x) => a + x.cambios.length, 0),
     /* Cuántos ENTRAN arrastrando algo que revisar. No son rechazados: son
        trabajo pendiente sobre productos que ya están guardados. */
@@ -119,8 +162,8 @@ export function planear(filas, catalogo, opciones = {}) {
    plan miente y no debe aplicarse. */
 export function planCuadra(plan) {
   if (!plan || !plan.resumen) return false;
-  const { filas, nuevos, actualizados, sinCambio, rechazados } = plan.resumen;
-  return nuevos + actualizados + sinCambio + rechazados === filas;
+  const { filas, nuevos, actualizados, sinCambio, rechazados, pendientes } = plan.resumen;
+  return nuevos + actualizados + sinCambio + rechazados + pendientes === filas;
 }
 
 /* Texto de la vista previa, para que la confirmación diga qué va a pasar. */
@@ -129,7 +172,8 @@ export function vistaPrevia(plan, tope = 12) {
   const r = plan.resumen;
   const l = [
     r.filas + " filas: " + r.nuevos + " nuevos · " + r.actualizados + " actualizados ("
-      + r.campos + " campos) · " + r.sinCambio + " sin cambio · " + r.rechazados + " rechazados",
+      + r.campos + " campos) · " + r.sinCambio + " sin cambio · " + r.rechazados + " rechazados"
+      + (r.pendientes ? " · " + r.pendientes + " esperando aprobación de categoría" : ""),
   ];
   if (r.observados) l.push("  " + r.observados + " entran con algo que revisar (no se pierde ninguno).");
   for (const a of plan.actualizados.slice(0, tope)) {

@@ -121,6 +121,37 @@ const ok = (n, c, x) => { if (c) { pass++; console.log("  ✓ " + n); } else { f
     ok("200 IDs generados con el azar real son 200 distintos", vistos.size === 200, vistos.size);
   }
 
+  console.log("— BACKFILL DE LO QUE YA ESTABA GUARDADO —");
+  {
+    const ID_OK = "IN-" + "A".repeat(22);
+    const cat = [
+      { id: "id_1", nombre: "YA TENÍA", idInterno: ID_OK },
+      { id: "id_2", nombre: "SIN ID" },
+      { id: "id_3", nombre: "ID MALFORMADO", idInterno: "no-sirve" },
+      { id: "id_4", nombre: "ID REPETIDO", idInterno: ID_OK },
+    ];
+    const b = I.planearBackfill(cat);
+    ok("el que ya tenía ID no se toca", b.resumen.yaTenian === 1);
+    ok("se asignan solo los tres que faltan", b.resumen.asignados === 3, b.resumen);
+    ok("el que ya tenía conserva EXACTAMENTE el suyo", b.yaTenian[0].idInterno === ID_OK);
+    ok("todos los nuevos son válidos", b.porAsignar.every((p) => I.idValido(p.idInterno)));
+    ok("y ninguno repite al que ya existía", b.porAsignar.every((p) => p.idInterno !== ID_OK));
+    const todos = [...b.yaTenian, ...b.porAsignar].map((p) => p.idInterno);
+    ok("no quedan dos productos con el mismo ID", new Set(todos).size === todos.length);
+    ok("un ID malformado se reemplaza, y se dice", b.resumen.reemplazados === 2, b.resumen);
+    ok("diciendo qué tenía antes", b.reemplazados.some((r) => r.tenia === "no-sirve"));
+    ok("el resto del producto sobrevive intacto", b.porAsignar[0].nombre === "SIN ID" && b.porAsignar[0].id === "id_2");
+    ok("un catálogo ya migrado no propone escribir nada",
+      I.planearBackfill([{ idInterno: ID_OK }]).resumen.asignados === 0);
+    ok("un catálogo vacío no revienta", I.planearBackfill([]).resumen.total === 0);
+    ok("y uno nulo tampoco", I.planearBackfill(null).resumen.total === 0);
+    /* Un azar constante repetiría el mismo ID para siempre: tiene que fallar
+       diciéndolo, no girar en un bucle que nadie ve. */
+    ok("un azar que siempre da lo mismo falla con mensaje, no en bucle infinito",
+      (() => { try { I.planearBackfill([{}, {}], azarFijo([7])); return false; }
+               catch (e) { return /repitiendo el mismo ID/.test(e.message); } })());
+  }
+
   console.log("\nRESULTADO ID permanente: " + pass + " ✓ / " + fail + " ✗");
   process.exit(fail ? 1 : 0);
 })();

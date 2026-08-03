@@ -19,6 +19,7 @@
    que toca la red entra por parámetro. Así se prueba entera sin red ni tokens,
    y la garantía de que no lee nada por su cuenta también es estructural.
    ============================================================================ */
+import { conId } from "./identidad.js";
 
 /* Cómo se deletrea la clave de un producto. Es lo ÚNICO que comparten las cinco
    puertas —las tres que crean, más edición y borrado—: se comparte cómo se
@@ -56,7 +57,12 @@ export function nuevoId(sufijo) {
 
    Devuelve { guardado, item, motivo, avisos, aprendio }. */
 export async function guardarProducto({ wsId, producto, propuestas, sufijo, escribir, aprender, avisosDe }) {
-  const item = { ...producto, id: nuevoId(sufijo), guardadoEn: Date.now() };
+  /* El ID permanente se pone AQUÍ y en ningún otro sitio. Es el único punto por
+     el que pasan las tres puertas, así que ponerlo aquí es la garantía de que
+     no existe un producto sin él — no una convención que haya que recordar en
+     cada sitio nuevo. `conId` respeta el que ya venga: un producto que llega de
+     una reimportación conserva el suyo, que es justo lo que lo hace permanente. */
+  const item = conId({ ...producto, id: nuevoId(sufijo), guardadoEn: Date.now() });
 
   /* ---- ZONA 1: LA ESCRITURA. Lo único que decide `guardado`. ---- */
   try {

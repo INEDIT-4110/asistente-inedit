@@ -136,3 +136,42 @@ export function fusionar(actual, entrante, campos) {
   }
   return { producto: base, cambios };
 }
+
+/* ----------------------------------------------------------------------------
+   BACKFILL. Los productos que ya estaban guardados antes de que el ID
+   existiera —270 en producción— no lo tienen. Se les pone al cargar el negocio.
+
+   NO SE REESCRIBE EL QUE YA TIENE UNO. Regenerar un ID válido sería romper
+   exactamente lo que el ID promete, y peor: en silencio, sobre un catálogo que
+   ya funciona. Por eso esta función devuelve SOLO los que hay que tocar, y
+   quien llama escribe únicamente esos.
+
+   TAMPOCO SE INVENTA UNO A UN ID MALFORMADO SIN DECIRLO: se cuenta aparte, para
+   que una corrupción de datos no se disimule como trabajo de rutina.
+---------------------------------------------------------------------------- */
+export function planearBackfill(catalogo, azar) {
+  const porAsignar = [], yaTenian = [], reemplazados = [];
+  const usados = new Set();
+  for (const p of (catalogo || [])) {
+    if (!p) continue;
+    if (idValido(p.idInterno) && !usados.has(p.idInterno)) { usados.add(p.idInterno); yaTenian.push(p); continue; }
+    /* Un ID repetido entre dos productos es tan inservible como no tenerlo:
+       el segundo recibe uno nuevo, y se dice que ocurrió. */
+    const tenia = p.idInterno;
+    /* Reintentar contra los ya usados es correcto, pero el bucle tiene que
+       tener fondo: una fuente de azar constante —un doble de prueba mal
+       hecho— devolvería siempre el mismo ID y esto giraría para siempre. */
+    let nuevo = nuevoId(azar), vueltas = 0;
+    while (usados.has(nuevo)) {
+      if (++vueltas > 20) throw new Error("El generador de azar está repitiendo el mismo ID: no se puede migrar el catálogo.");
+      nuevo = nuevoId(azar);
+    }
+    usados.add(nuevo);
+    const item = { ...p, idInterno: nuevo };
+    porAsignar.push(item);
+    if (tenia !== undefined && tenia !== null && String(tenia).trim() !== "") reemplazados.push({ item, tenia });
+  }
+  return { porAsignar, yaTenian, reemplazados,
+    resumen: { total: (catalogo || []).length, asignados: porAsignar.length,
+      yaTenian: yaTenian.length, reemplazados: reemplazados.length } };
+}

@@ -133,6 +133,54 @@ const ok = (n, c, x) => { if (c) { pass++; console.log("  ✓ " + n); } else { f
       plan.actualizados[0].producto.observaciones === undefined, plan.actualizados[0].producto.observaciones);
   }
 
+  console.log("— LA COMPUERTA DE CATEGORÍAS TAMBIÉN AQUÍ —");
+  {
+    /* Sin esto, quien quiera saltarse la aprobación solo tiene que subir un
+       archivo en vez de escribir en el chat. */
+    const admitida = (c) => ["TUBERÍA DE PRESIÓN", "ACCESORIOS PVC"].includes(c);
+    const plan = U.planear([
+      { descripcion: "TUBO PVC 3\"", referencia: "TB-PVC-3", categoria: "TUBERÍA DE PRESIÓN" },
+      { descripcion: "GRIFO LAVAMANOS", referencia: "GR-LV-1", categoria: "GRIFERÍA" },
+      { descripcion: "DUCHA TELÉFONO", referencia: "DC-TL-1", categoria: "GRIFERÍA" },
+      { descripcion: "SIFÓN LAVAPLATOS", referencia: "SF-LP-1", categoria: "ACCESORIOS BAÑO" },
+    ], [], { azar, validarDuro: validar, admitida });
+    ok("lo que tiene categoría conocida entra", plan.resumen.nuevos === 1);
+    ok("lo que trae categoría nueva NO se guarda: espera", plan.resumen.pendientes === 3, plan.resumen);
+    ok("y no se cuenta como rechazado: la fila no se pierde", plan.resumen.rechazados === 0);
+    ok("el plan sigue cuadrando con el cubo nuevo", U.planCuadra(plan), plan.resumen);
+    const props = U.categoriasPropuestas(plan);
+    ok("las categorías nuevas se agrupan para decidirlas de una vez", props.length === 2);
+    ok("la más pedida va primero", props[0].categoria === "GRIFERÍA" && props[0].cuantos === 2, props);
+    ok("con un ejemplo para reconocerla", props[0].ejemplo === "GRIFO LAVAMANOS");
+    ok("y el motivo dice qué hacer", /Apruébala, renómbrala o fúndela/.test(plan.pendientes[0].motivo));
+    ok("la vista previa lo dice", /3 esperando aprobación de categoría/.test(U.vistaPrevia(plan)));
+  }
+  {
+    const admitida = () => true;
+    const sinCat = U.planear([{ descripcion: "X", referencia: "X-1", categoria: "" }], [], { azar, validarDuro: validar, admitida });
+    ok("sin categoría NO es lo mismo que categoría nueva: se rechaza", sinCat.resumen.rechazados === 1);
+    ok("porque no hay nada que aprobar, falta un dato", /no tiene categoría/.test(sinCat.rechazados[0].motivo));
+    ok("y no queda esperando a nadie", sinCat.resumen.pendientes === 0);
+  }
+  {
+    /* Actualizar un producto para meterle una categoría nueva es la misma
+       puerta de atrás: también se retiene. */
+    const cat = [{ idInterno: ID_A, nombre: "TUBO", referencia: "TB-1", categoria: "TUBERÍA DE PRESIÓN" }];
+    const admitida = (c) => c === "TUBERÍA DE PRESIÓN";
+    const plan = U.planear([{ idInterno: ID_A, categoria: "TUBERÍA SANITARIA" }], cat, { azar, validarDuro: validar, admitida });
+    ok("cambiar a una categoría nueva por reimportación también espera", plan.resumen.pendientes === 1);
+    ok("y el producto NO se actualiza mientras tanto", plan.resumen.actualizados === 0);
+    /* Pero una fila que no toca la categoría no despierta la compuerta. */
+    const otro = U.planear([{ idInterno: ID_A, marca: "PAVCO" }], cat, { azar, validarDuro: validar, admitida });
+    ok("una fila que no toca la categoría pasa como siempre", otro.resumen.actualizados === 1);
+  }
+  {
+    ok("sin compuerta inyectada, todo pasa (es opcional, no un olvido)",
+      U.planear([{ descripcion: "X", referencia: "X-1", categoria: "LO QUE SEA" }], [], { azar, validarDuro: validar }).resumen.nuevos === 1);
+    ok("un plan sin pendientes no propone categorías", U.categoriasPropuestas({ pendientes: [] }).length === 0);
+    ok("y uno nulo no revienta", U.categoriasPropuestas(null).length === 0);
+  }
+
   console.log("— CASOS BORDE —");
   {
     ok("lista vacía da un plan que cuadra", U.planCuadra(U.planear([], catalogo, { azar })));
