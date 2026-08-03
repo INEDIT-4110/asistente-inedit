@@ -110,6 +110,37 @@
       Array.isArray(sinProp.productos[0].propuestas) && sinProp.productos[0].propuestas.length === 0);
   }
 
+  console.log("— RENOMBRAR UNA CATEGORÍA EN EL VOCABULARIO —");
+  {
+    /* El caso que costó un fallo real: corregir SOLO la tilde. `conAprobada`
+       pliega acentos, así que con la vieja dentro considera la nueva
+       equivalente y no la añade. Renombrar es quitar y poner, en ese orden. */
+    const ap = ["GRIFERIA LAVAPLATOS", "TUBERÍA DE PRESIÓN"];
+    const cat = [{ categoria: "GRIFERÍA LAVAPLATOS" }];       // ya renombrados
+    const r = G.renombrada(ap, "GRIFERIA LAVAPLATOS", "GRIFERÍA LAVAPLATOS", cat);
+    ok("la nueva entra al vocabulario aunque solo cambie la tilde", r.includes("GRIFERÍA LAVAPLATOS"), r);
+    ok("y la vieja sale", !r.includes("GRIFERIA LAVAPLATOS"));
+    ok("lo demás no se toca", r.includes("TUBERÍA DE PRESIÓN"));
+    ok("no muta la lista que recibe", ap.length === 2);
+  }
+  {
+    /* Si algún producto se quedó atrás, la vieja NO sale: sacarla lo dejaría en
+       una categoría no aprobada, que es lo que la compuerta impide. */
+    const ap = ["REGILLAS Y TAPAS"];
+    const r = G.renombrada(ap, "REGILLAS Y TAPAS", "REJILLAS Y TAPAS", [{ categoria: "REGILLAS Y TAPAS" }]);
+    ok("con un producto rezagado, la vieja se queda", r.includes("REGILLAS Y TAPAS"));
+    ok("y la nueva también entra", r.includes("REJILLAS Y TAPAS"));
+    ok("y ese producto sigue admitido", G.categoriaAdmitida([{ categoria: "REGILLAS Y TAPAS" }], r, "REGILLAS Y TAPAS"));
+  }
+  {
+    ok("renombrar a lo mismo no cambia nada", G.renombrada(["A"], "A", "A", []).join() === "A");
+    ok("sin origen no hace nada", G.renombrada(["A"], "", "B", []).join() === "A");
+    ok("sin destino tampoco", G.renombrada(["A"], "A", "  ", []).join() === "A");
+    ok("una lista vacía no revienta", G.renombrada(null, "A", "B", null).join() === "B");
+    ok("una categoría que no estaba aprobada igual añade la nueva",
+      G.renombrada([], "VIEJA", "NUEVA", []).join() === "NUEVA");
+  }
+
   console.log("\nRESULTADO categorías: " + pass + " ✓ / " + fail + " ✗");
   process.exit(fail ? 1 : 0);
 })();

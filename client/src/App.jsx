@@ -1602,11 +1602,24 @@ export default function App({ onSalir }) {
     }
     if (escritos.length) {
       const porId = new Map(escritos.map((p) => [p.id, p]));
-      setCatalogo((prev) => prev.map((p) => porId.get(p.id) || p));
+      const nuevoCatalogo = catalogo.map((p) => porId.get(p.id) || p);
+      setCatalogo(nuevoCatalogo);
       /* Solo se anota lo que SÍ se escribió: una bitácora que registre cambios
          que no ocurrieron es peor que no tenerla. */
       const idsOk = new Set(escritos.map((p) => p.idInterno));
       await anotarEnBitacora(r.entradas.filter((e) => idsOk.has(e.idInterno)));
+      /* Renombrar una categoría es DOS cosas: mover los productos y arreglar el
+         vocabulario. Sin lo segundo, la categoría nueva solo quedaba admitida
+         por tener productos usándola —y desaparecía del idioma del catálogo en
+         cuanto el último se moviera—, mientras la vieja seguía aprobada
+         invitando a volver a usarla. */
+      const cambioCat = String((masiva.cambios || {}).categoria || "").trim();
+      if (cambioCat) {
+        const nuevas = Cat.renombrada(catAprobadas, String(masiva.filtro.categoria || "").trim(), cambioCat, nuevoCatalogo);
+        setCatAprobadas(nuevas);
+        try { await storage.set(Cat.claveCategorias(wsId), JSON.stringify({ aprobadas: nuevas })); }
+        catch (e) { console.warn("[INEDIT] Los productos se movieron, pero el vocabulario no se pudo guardar:", e && e.message); }
+      }
     }
     setMasiva(null);
     setAviso({ tipo: fallaron.length ? "err" : "ok",
