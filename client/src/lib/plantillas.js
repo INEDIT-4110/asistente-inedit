@@ -11,8 +11,14 @@ export const HOJA_INSTRUCCIONES = "INSTRUCCIONES";
 
 /* Columnas base y las 5 de precio (solo en el plan con calculadora). */
 export const COLUMNAS_BASE = [
+  /* ID primero y a proposito: es lo que hace posible reimportar sin duplicar.
+     Se deja VACIA al crear un producto; la app la devuelve al exportar. */
+  "ID",
   "DESCRIPCION", "CATEGORIA", "FAMILIA", "MARCA", "MODELO",
-  "USO_APLICACION", "SKU_PROVEEDOR", "CODIGO_BARRAS", "ENLACE", "CANTIDAD_INICIAL",
+  "USO_APLICACION", "SKU_PROVEEDOR", "CODIGO_BARRAS", "ENLACE",
+  /* Las cinco que la plantilla NUNCA tuvo. Sin ellas el archivo real del ERP
+     perdia precio, costo, inventario y unidad al pasar por aqui. */
+  "PRECIO_VENTA", "COSTO_UNITARIO", "VENTA_EN_NEGATIVO", "UNIDAD_DE_MEDIDA", "CANTIDAD_INICIAL",
 ];
 export const COLUMNAS_PRECIO = [
   "COSTO_SIN_IVA", "IVA_PROVEEDOR_%", "FLETE_UNIDAD", "MERMA_%", "MARGEN_OBJETIVO_%",
@@ -30,7 +36,7 @@ const ALIAS = {
   sku: ["SKU_PROVEEDOR", "SKU", "Sku"],
   codigoBarras: ["CODIGO_BARRAS", "CodigoBarras", "CÓDIGO_BARRAS", "CodigoDeBarras"],
   enlace: ["ENLACE", "Enlace", "URL", "Url"],
-  cantidadInicial: ["CANTIDAD_INICIAL", "CANTIDAD", "Cantidad", "STOCK", "Stock", "EXISTENCIAS", "Existencias"],
+  cantidadInicial: ["CANTIDAD_INICIAL", "CANTIDAD INICIAL", "CANTIDAD", "Cantidad", "STOCK", "Stock", "EXISTENCIAS", "Existencias"],
   costoSinIva: ["COSTO_SIN_IVA", "COSTO", "Costo"],
   /* Fase 6.5: PRECIO DE VENTA — SEPARADO del costo a propósito. Es precio al
      público, NUNCA un costo: no se mapea a `costoSinIva` ni entra a la
@@ -42,7 +48,28 @@ const ALIAS = {
   fleteUnidad: ["FLETE_UNIDAD", "FLETE", "Flete"],
   merma: ["MERMA_%", "MERMA", "Merma"],
   margenObjetivo: ["MARGEN_OBJETIVO_%", "MARGEN", "Margen"],
+
+  /* ══ LO QUE LA PLANTILLA NUNCA TUVO ══
+     La plantilla estructurada no traía precio, ni costo, ni inventario, ni
+     unidad de medida — así que el archivo real del ERP no podía pasar por ella
+     sin perder justo las columnas que el negocio usa. Los alias incluyen la
+     forma EXACTA del archivo del ERP (con espacios, sin guion bajo) para que
+     entre sin tocar una celda. */
+  costoUnitario: ["COSTO_UNITARIO", "COSTO UNITARIO", "CostoUnitario", "COSTO_UNIT"],
+  ventaEnNegativo: ["VENTA_EN_NEGATIVO", "VENTA EN NEGATIVO", "VentaEnNegativo", "VENDER_SIN_STOCK"],
+  unidadMedida: ["UNIDAD_DE_MEDIDA", "UNIDAD DE MEDIDA", "UNIDAD", "UnidadDeMedida", "UM"],
+  /* El ID permanente: se deja VACÍO al crear y la app lo devuelve al exportar.
+     Es la llave del upsert; ver client/src/lib/identidad.js. */
+  idInterno: ["ID", "ID_INTERNO", "IdInterno", "ID INTERNO"],
+  /* El nombre ya construido: el archivo del ERP trae NOMBRE, no DESCRIPCION. */
+  nombre: ["NOMBRE", "Nombre", "NOMBRE_COMPLETO", "NOMBRE COMPLETO"],
+  referencia: ["REFERENCIA", "Referencia", "REF"],
 };
+
+/* Las columnas nuevas, en el orden en que deben aparecer en la plantilla. Se
+   exporta para que la batería compruebe que la plantilla generada las lleva y
+   que ningún archivo real pierde datos al pasar por ella. */
+export const COLUMNAS_NUEVAS = ["PRECIO_VENTA", "COSTO_UNITARIO", "VENTA_EN_NEGATIVO", "UNIDAD_DE_MEDIDA", "CANTIDAD_INICIAL"];
 
 function celda(fila, campo) {
   for (const nombre of ALIAS[campo] || []) {
@@ -96,7 +123,9 @@ export function elegirHoja(libro, XLSX) {
   const candidatas = nombres.filter((n) => n.trim().toUpperCase() !== HOJA_INSTRUCCIONES);
   for (const n of candidatas) {
     const filas = XLSX.utils.sheet_to_json(libro.Sheets[n], { defval: "" });
-    if (filas.length && ALIAS.descripcion.some((a) => Object.prototype.hasOwnProperty.call(filas[0], a))) {
+    /* Tambien vale NOMBRE: el archivo del ERP no usa DESCRIPCION, y no
+       reconocerlo obligaria a renombrar la columna de un archivo que ya sirve. */
+    if (filas.length && [...ALIAS.descripcion, ...ALIAS.nombre].some((a) => Object.prototype.hasOwnProperty.call(filas[0], a))) {
       return { hoja: n };
     }
   }
@@ -117,7 +146,10 @@ export function leerLibro(libro, XLSX) {
   const crudas = XLSX.utils.sheet_to_json(libro.Sheets[elegida.hoja], { defval: "" });
   const filas = [];
   for (const r of crudas) {
-    const descripcion = celda(r, "descripcion");
+    /* El archivo real del ERP trae NOMBRE, no DESCRIPCION. Se acepta cualquiera
+       de las dos como el texto del producto: obligar a renombrar la columna
+       seria pedirle al dueno que edite un archivo que ya funciona. */
+    const descripcion = celda(r, "descripcion") || celda(r, "nombre");
     if (esFilaEstructural(descripcion)) continue; // pistas y nota al pie
     if (!descripcion && !Object.values(r).some((v) => String(v).trim())) continue; // fila en blanco
     filas.push({
@@ -126,7 +158,21 @@ export function leerLibro(libro, XLSX) {
       marca: celda(r, "marca"), modelo: celda(r, "modelo"), uso: celda(r, "uso"),
       sku: celda(r, "sku"), codigoBarras: celda(r, "codigoBarras"), enlace: celda(r, "enlace"),
       cantidadInicial: celda(r, "cantidadInicial"), // Fase 6: conteo inicial opcional
-      precioVenta: celda(r, "precioVenta"),         // Fase 6.5: precio de venta (NO costo)
+      /* UN CERO NO ES UN PRECIO. El archivo del ERP trae 247 productos con
+         PRECIO_VENTA = 0 —celda con valor, no vacia— y guardarlos como precio
+         cero seria peor que dejarlos sin precio: un cero parece deliberado y
+         nadie volveria a mirarlo. Se normaliza a vacio aqui, en la lectura,
+         para que ninguna via aguas abajo tenga que acordarse. */
+      precioVenta: (Number(celda(r, "precioVenta")) > 0 ? celda(r, "precioVenta") : ""),
+      /* Columnas que la plantilla nunca tuvo y el ERP si: sin ellas, el archivo
+         real perdia justo lo que el negocio usa a diario. */
+      costoUnitario: (Number(celda(r, "costoUnitario")) > 0 ? celda(r, "costoUnitario") : ""),
+      ventaEnNegativo: celda(r, "ventaEnNegativo"),
+      unidadMedida: celda(r, "unidadMedida"),
+      /* El ID permanente: vacio al crear, presente al reimportar. Es la llave
+         del upsert — ver identidad.js. */
+      idInterno: celda(r, "idInterno"),
+      referencia: celda(r, "referencia"),
       precio: {
         costoSinIva: celda(r, "costoSinIva"), ivaProveedor: celda(r, "ivaProveedor"),
         fleteUnidad: celda(r, "fleteUnidad"), merma: celda(r, "merma"),

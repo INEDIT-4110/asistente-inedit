@@ -1,0 +1,126 @@
+/* ============================================================================
+   BATERÍA · UPSERT.
+   ----------------------------------------------------------------------------
+   Lo que protege: que reimportar la misma plantilla con una corrección no
+   duplique el catálogo ni borre lo que no venía en el archivo. Y que nada se
+   aplique sin poder verlo antes.
+
+   Las reglas que aquí no se negocian:
+     · la llave es el ID permanente, nunca el nombre ni la referencia
+     · una celda vacía es «no tocar», jamás «borrar»
+     · `planear` NO escribe: dice qué pasaría
+     · toda fila cae en exactamente un cubo del plan (el cuadre)
+   ============================================================================ */
+let pass = 0, fail = 0;
+const ok = (n, c, x) => { if (c) { pass++; console.log("  ✓ " + n); } else { fail++; console.log("  ✗ " + n + (x !== undefined ? "  → " + JSON.stringify(x) : "")); } };
+
+(async () => {
+  const U = await import("./client/src/lib/upsert.js");
+  const { validar } = await import("./validador_v6.js");
+  const azar = (() => { let i = 0; return (n) => { const b = new Uint8Array(n); for (let k = 0; k < n; k++) b[k] = (i++) % 30; return b; }; })();
+
+  const ID_A = "IN-" + "A".repeat(22);
+  const catalogo = [{ idInterno: ID_A, nombre: 'TUBO PVC 1"', referencia: "TB-PVC-1",
+    categoria: "TUBERÍA DE PRESIÓN", familia: "PLOMERÍA Y TUBERÍA", marca: "PAVCO", cantidad: 10 }];
+
+  console.log("— LA LLAVE ES EL ID, NO EL NOMBRE NI LA REFERENCIA —");
+  {
+    /* Misma fila con nombre Y referencia distintos: si el ID coincide, es EL
+       MISMO producto. Esto es exactamente lo que el nombre no podía hacer. */
+    const plan = U.planear([{ idInterno: ID_A, descripcion: 'TUBO PVC 1" NUEVO NOMBRE', referencia: "OTRA-REF" }], catalogo, { azar });
+    ok("reconoce el producto aunque cambien nombre y referencia", plan.resumen.actualizados === 1);
+    ok("y no lo duplica", plan.resumen.nuevos === 0);
+    const c = plan.actualizados[0].cambios.map((x) => x.campo).sort();
+    ok("actualiza los dos campos", c.join(",") === "nombre,referencia", c);
+  }
+  {
+    /* Sin ID, aunque el nombre coincida exacto, es un producto NUEVO — y el
+       validador lo rechaza por referencia repetida, que es lo correcto. */
+    const plan = U.planear([{ descripcion: 'TUBO PVC 1"', referencia: "TB-PVC-1", categoria: "TUBERÍA DE PRESIÓN" }],
+      catalogo, { azar, validarDuro: validar });
+    ok("sin ID no se empareja por nombre", plan.resumen.actualizados === 0);
+    ok("y la referencia repetida lo bloquea", plan.resumen.rechazados === 1);
+    ok("con el motivo del validador, no uno inventado", /duplicad/i.test(plan.rechazados[0].motivo));
+  }
+
+  console.log("— UNA CELDA VACÍA NO BORRA —");
+  {
+    const plan = U.planear([{ idInterno: ID_A, descripcion: "", marca: "", categoria: "TUBERÍA SANITARIA" }], catalogo, { azar });
+    const p = plan.actualizados[0].producto;
+    ok("la categoría con valor sí cambia", p.categoria === "TUBERÍA SANITARIA");
+    ok("el nombre vacío NO borra el nombre", p.nombre === 'TUBO PVC 1"');
+    ok("la marca vacía NO borra la marca", p.marca === "PAVCO");
+    ok("lo que no venía en la fila se conserva", p.cantidad === 10);
+    ok("solo se anota el cambio real", plan.actualizados[0].cambios.length === 1);
+  }
+
+  console.log("— SIN CAMBIOS NO SE TOCA —");
+  {
+    const plan = U.planear([{ idInterno: ID_A, descripcion: 'TUBO PVC 1"', marca: "PAVCO" }], catalogo, { azar });
+    ok("una fila idéntica va a «sin cambio»", plan.resumen.sinCambio === 1 && plan.resumen.actualizados === 0);
+  }
+
+  console.log("— UN ID DESCONOCIDO NO CREA NADA —");
+  {
+    const plan = U.planear([{ idInterno: "IN-" + "Z".repeat(22), descripcion: "X", categoria: "C" }], catalogo, { azar });
+    ok("se rechaza, no se crea con ese ID", plan.resumen.rechazados === 1 && plan.resumen.nuevos === 0);
+    ok("y explica qué hacer", /columna ID vacía/.test(plan.rechazados[0].motivo));
+    const mal = U.planear([{ idInterno: "no-es-un-id", descripcion: "X" }], catalogo, { azar });
+    ok("un ID malformado también se rechaza", mal.resumen.rechazados === 1);
+  }
+
+  console.log("— PRODUCTOS NUEVOS —");
+  {
+    const plan = U.planear([{ descripcion: 'CODO PVC 2"', referencia: "CD-PVC-2", categoria: "ACCESORIOS TUBERÍA PVC PRESIÓN" }],
+      catalogo, { azar, validarDuro: validar });
+    ok("entra como nuevo", plan.resumen.nuevos === 1);
+    ok("y nace con su ID permanente", /^IN-/.test(plan.nuevos[0].idInterno));
+    const sinNombre = U.planear([{ descripcion: "   ", referencia: "X-1" }], catalogo, { azar, validarDuro: validar });
+    ok("una fila sin nombre se bloquea", sinNombre.resumen.rechazados === 1);
+    ok("con ese motivo exacto", /no tiene nombre/i.test(sinNombre.rechazados[0].motivo));
+  }
+
+  console.log("— EL CHOQUE ENTRE DOS FILAS DE LA MISMA IMPORTACIÓN —");
+  {
+    /* Dos filas nuevas con la MISMA referencia: la segunda debe chocar. Si la
+       base no creciera dentro del bucle, las dos pasarían y el catálogo
+       quedaría con una referencia repetida. */
+    const plan = U.planear([
+      { descripcion: "YEE PVC 2\"", referencia: "YE-PVC-2", categoria: "C" },
+      { descripcion: "YEE PVC DOS", referencia: "YE-PVC-2", categoria: "C" },
+    ], [], { azar, validarDuro: validar });
+    ok("la primera entra", plan.resumen.nuevos === 1);
+    ok("la segunda choca contra la primera de la MISMA tanda", plan.resumen.rechazados === 1);
+  }
+
+  console.log("— EL PLAN CUADRA Y NO ESCRIBE —");
+  {
+    const antes = JSON.stringify(catalogo);
+    const plan = U.planear([
+      { idInterno: ID_A, descripcion: "OTRO NOMBRE" },
+      { descripcion: "NUEVO", referencia: "NV-1", categoria: "C" },
+      { idInterno: "IN-" + "Q".repeat(22), descripcion: "X" },
+      { idInterno: ID_A, descripcion: "OTRO NOMBRE" },
+    ], catalogo, { azar, validarDuro: validar });
+    ok("toda fila cae en exactamente un cubo", U.planCuadra(plan), plan.resumen);
+    ok("planear NO muta el catálogo que recibe", JSON.stringify(catalogo) === antes);
+    const t = U.vistaPrevia(plan);
+    ok("la vista previa dice cuántas de cada cosa", /4 filas:/.test(t));
+    ok("y muestra de qué a qué cambia cada campo", /«.*» → «.*»/.test(t));
+    ok("y nombra las rechazadas con su línea", /RECHAZADA línea 3/.test(t));
+  }
+
+  console.log("— CASOS BORDE —");
+  {
+    ok("lista vacía da un plan que cuadra", U.planCuadra(U.planear([], catalogo, { azar })));
+    ok("catálogo vacío no revienta", U.planear([{ descripcion: "X", referencia: "X-1", categoria: "C" }], [], { azar }).resumen.nuevos === 1);
+    ok("sin validador inyectado sigue funcionando", U.planear([{ descripcion: "X" }], [], { azar }).resumen.nuevos === 1);
+    ok("un plan nulo no cuadra", !U.planCuadra(null));
+    const f = U.filaAProducto({ descripcion: "X", cantidadInicial: "-5" });
+    ok("una cantidad negativa se corta en cero", f.cantidad === 0);
+    ok("una cantidad no numérica no entra", U.filaAProducto({ descripcion: "X", cantidadInicial: "muchos" }).cantidad === undefined);
+  }
+
+  console.log("\nRESULTADO upsert: " + pass + " ✓ / " + fail + " ✗");
+  process.exit(fail ? 1 : 0);
+})();
