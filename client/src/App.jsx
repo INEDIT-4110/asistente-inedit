@@ -2304,6 +2304,36 @@ export default function App({ onSalir }) {
           --sombra:none;
         }
         html, body { background: var(--fondo); color: var(--texto); }
+        /* ===================================================================
+           CAMPOS DE FORMULARIO — el modo oscuro se quedaba a medias aquí.
+           De los 41 input/select/textarea de la app, 33 no fijaban color ni
+           fondo, así que el navegador los pintaba con SUS valores por defecto:
+           campo blanco con letra clara = invisible. Es lo que se veía al editar
+           un producto en la lista, y el gris del buscador.
+
+           Se arregla en UN sitio y no en 33 estilos sueltos, por dos razones:
+           un parche por campo se desincroniza a la primera, y cualquier campo
+           que se añada mañana nacería roto otra vez.
+
+           color-scheme ademas le dice al navegador de qué color pintar lo que
+           NO controlamos: la flecha del select, el cursor, la barra de scroll y
+           el calendario de los campos de fecha.
+        =================================================================== */
+        :root { color-scheme: light; }
+        :root[data-tema="bodega"] { color-scheme: dark; }
+        input, select, textarea {
+          background: var(--sup);
+          color: var(--texto);
+        }
+        /* El desplegable nativo se pinta fuera de la página: sin esto, en
+           bodega salían opciones claras con letra clara. */
+        select option { background: var(--sup); color: var(--texto); }
+        input::placeholder, textarea::placeholder { color: var(--texto-2); opacity: 1; }
+        /* Las casillas y los selectores de archivo no llevan fondo de campo:
+           heredarlo los deja como un rectángulo sin forma. */
+        input[type="checkbox"], input[type="radio"] { background: none; accent-color: var(--cian); }
+        input[type="file"] { background: none; }
+        input:disabled, select:disabled, textarea:disabled { color: var(--texto-2); }
         /* Etiqueta para lectores de pantalla sin ocupar espacio visual. */
         .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
         @keyframes ineditDot { 0%,80%,100%{opacity:.25;transform:translateY(0)} 40%{opacity:1;transform:translateY(-3px)} }
@@ -2388,9 +2418,9 @@ export default function App({ onSalir }) {
               title={PERFIL_AYUDA[perfil]}
               style={{ background: "rgba(255,255,255,0.10)", color: C.sobreMarca, border: "1px solid rgba(255,255,255,0.30)", borderRadius: 8, fontFamily: F.sans, minHeight: 32 }}
               className="px-1.5 py-0.5 text-xs font-semibold outline-none">
-              <option value="economico" style={{ color: "#000" }}>Económico</option>
-              <option value="equilibrado" style={{ color: "#000" }}>Equilibrado</option>
-              <option value="maxima" style={{ color: "#000" }}>Máxima precisión</option>
+              <option value="economico">Económico</option>
+              <option value="equilibrado">Equilibrado</option>
+              <option value="maxima">Máxima precisión</option>
             </select>
           </span>
 
