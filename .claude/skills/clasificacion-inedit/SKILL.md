@@ -70,6 +70,33 @@ Esto vive en `RULE_BASE` (`client/src/App.jsx`) y pasa las 36 pruebas de `valida
 
 ---
 
+## §4 · Conocimiento de dominio fijo — verificado contra el catálogo real
+
+Hechos del producto, no del código. Se registran aquí porque un chequeo de coherencia
+que los ignore da falsos positivos, y porque quien clasifique sin saberlos inventará
+distinciones que el mostrador no usa.
+
+- **CODO = 90° · SEMICODO = 45°.** No son variantes del mismo accesorio ni sinónimos:
+  son ángulos distintos y piezas distintas. Aplica a **las dos** categorías de tubería
+  PVC —`ACCESORIOS TUBERÍA PVC PRESIÓN` y `ACCESORIOS TUBERÍA PVC SANITARIO`—, verificado
+  en el archivo real; si aparecen en ventilación, rige igual. Consecuencia práctica: un
+  chequeo que los trate como duplicados por parecerse en el nombre está equivocado, y
+  fusionar sus categorías perdería el ángulo, que es justo lo que el cliente pide.
+- **Abreviaturas fijadas de estos dos:** `CODO = CD`, `SEMICODO = SM`. La `SM` costó una
+  corrección: el catálogo tenía 7 referencias con `SC` frente a 2 con `SM`, y el archivo
+  del ERP 11 con `SM` frente a 2 con `SC` — la misma palabra con dos abreviaturas en las
+  dos bases, que es exactamente lo que IN-05-05 prohíbe. Unificado a `SM` (2026-08-03).
+- **Canal de aguas lluvias ≠ tubería sanitaria.** La canaleta recoge lluvia en cubierta;
+  la sanitaria conduce aguas residuales dentro de la edificación. Subsistemas distintos,
+  góndolas distintas. Las marcas reales en Colombia son **Amazonas** (línea PAVCO) y
+  **Raingo** — ojo: en las listas de proveedor aparece escrito «Raygo», que es errata.
+- **Accesorio de baño ≠ accesorio de tubería.** El accesorio de tubería empalma red
+  (codo, yee, unión). El de baño es pieza del aparato: árbol de llenado o descarga,
+  acople sanitario, asiento de cisterna. Un plomero los compra en momentos distintos.
+  La grifería (mezcladores, llaves de mesa, registros) es una tercera cosa.
+
+---
+
 ## Checklist rápido — antes de tocar algo de clasificación
 
 1. ¿Estoy por crear una familia/categoría nueva? → Busca primero si ya existe una que sirva en ESTE negocio. Si hay duda, pregunta; no decidas en silencio.

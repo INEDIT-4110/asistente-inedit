@@ -174,3 +174,38 @@ export function conAprobada(aprobadas, categoria) {
   lista.push(String(categoria).trim());
   return lista;
 }
+
+/* ----------------------------------------------------------------------------
+   RENOMBRAR UNA CATEGORÍA EN EL VOCABULARIO APROBADO.
+
+   Es QUITAR y PONER, en ese orden, y por eso no basta con llamar a
+   `conAprobada`. Esa función pliega acentos a propósito —evita que
+   «ILUMINACION» entre al lado de «ILUMINACIÓN»—, así que con la vieja todavía
+   en la lista considera la nueva equivalente y NO la añade. Medido al corregir
+   la tilde de «GRIFERIA LAVAPLATOS»: la nueva se quedó fuera del vocabulario y
+   solo seguía admitida porque había productos usándola; en cuanto el último se
+   moviera, la categoría desaparecía del idioma del catálogo.
+
+   La vieja solo sale si YA NO LA USA NADIE. Si algún producto se quedó con ella
+   —uno que el renombrado no pudo tocar—, sacarla del vocabulario lo dejaría en
+   una categoría no aprobada, que es justo lo que la compuerta existe para
+   impedir.
+---------------------------------------------------------------------------- */
+export function renombrada(aprobadas, de, a, catalogo) {
+  /* Aquí la comparación es EXACTA, no plegada, y es la única parte del módulo
+     donde tiene que serlo. Cuando lo único que cambia es la tilde,
+     «GRIFERIA LAVAPLATOS» y «GRIFERÍA LAVAPLATOS» pliegan a la misma clave: con
+     el plegado no hay forma de saber si un producto quedó en la vieja o ya pasó
+     a la nueva, ni de quitar una sin quitar la otra. Como cadenas distintas que
+     son, se distinguen solas. */
+  const vieja = String(de === undefined || de === null ? "" : de).trim();
+  const nueva = String(a === undefined || a === null ? "" : a).trim();
+  const lista = Array.isArray(aprobadas) ? aprobadas.slice() : [];
+  if (!vieja || !nueva || vieja === nueva) return lista;
+  const sigueEnUso = (catalogo || []).some((p) => String((p && p.categoria) || "").trim() === vieja);
+  const sinLaVieja = sigueEnUso ? lista : lista.filter((x) => String(x || "").trim() !== vieja);
+  /* Y aquí SÍ vuelve el plegado: es `conAprobada` quien decide si la nueva ya
+     está, y su trabajo es impedir variantes gemelas. Con la vieja ya fuera, la
+     nueva entra. */
+  return conAprobada(sinLaVieja, nueva);
+}

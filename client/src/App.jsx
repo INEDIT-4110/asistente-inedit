@@ -4,7 +4,7 @@ import { Send, Plus, Pencil, Trash2, Check, X, ChevronDown, ChevronRight,
   MessageSquare, Package, Building2, Upload, Download, Link2, AlertTriangle,
   ListPlus, Brain, Store, PlayCircle, RotateCcw, Search, ShieldCheck,
   ClipboardList, GraduationCap, Layers, Hash, LogOut, Eye,
-  Copy, Sun, Moon, Undo2, Gauge, Lightbulb } from "lucide-react";
+  Copy, Sun, Moon, Undo2, Gauge, Lightbulb, History, DollarSign } from "lucide-react";
 import { storage, usoDeHoy, reserva, inventario as invApi } from "./lib/storage.js";
 import * as Lote from "./lib/lote.js";
 import { claveProducto, PREFIJO_PRODUCTOS, guardarProducto } from "./lib/producto.js";
@@ -22,6 +22,13 @@ import { llamadaAPI } from "./lib/asistente.js";
 import { PLANES, PLAN_POR_DEFECTO, PREFIJO_PLANES, clavePlan, normalizarPlan, slugEmpresa, puede, limite, siguientePlan } from "./lib/planes.js";
 import * as Plantillas from "./lib/plantillas.js";
 import { revisar, indicesAExcluir, tiposExcluiblesPorDefecto, TIPOS, claveComparacion, MAX_DESCRIPCION as MAX_DESC } from "./lib/prevuelo.js";
+import * as Identidad from "./lib/identidad.js";
+import * as Revision from "./lib/revision.js";
+import * as Edicion from "./lib/edicion.js";
+import * as Bitacora from "./lib/bitacora.js";
+import * as Estreno from "./lib/estreno.js";
+import * as PrecioFijado from "./lib/precioFijado.js";
+import * as Upsert from "./lib/upsert.js";
 
 /* ============================================================================
    SISTEMA INEDIT — Asistente de Estandarización de Productos · V1
@@ -561,6 +568,12 @@ export default function App({ onSalir }) {
   const [guardadoOk, setGuardadoOk] = useState(0);
   const [catAprobadas, setCatAprobadas] = useState([]);   // vocabulario aprobado por el dueno
   const [panelCat, setPanelCat] = useState(false);        // panel de aprobacion de categorias
+  const [bitacora, setBitacora] = useState([]);           // quien cambio que, y de que a que
+  const [verBitacora, setVerBitacora] = useState(null);   // null | "todo" | idInterno de un producto
+  const [cfgEstreno, setCfgEstreno] = useState({});       // solo guarda si el dueno lo escondio
+  const [masiva, setMasiva] = useState(null);             // { filtro, cambios, plan, motivo } edicion por grupo
+  const [planImport, setPlanImport] = useState(null);     // { plan, filas, aplicando } vista previa de la importacion
+  const [confirmarPrecio, setConfirmarPrecio] = useState(null); // { prod, plan, registro } precio protegido
   const [propuestaChat, setPropuestaChat] = useState(null); // { categoria, familia, gemela } en el chat     // pulso de "Guardado ✓" del auto-guardado
   const [uso, setUso] = useState(null);                // { ok, usadas, techo, restantes } | { ok:false }
   const [usados, setUsados] = useState(0);             // productos creados en ESTA sesión
@@ -703,6 +716,29 @@ export default function App({ onSalir }) {
      falso. Esta ref recuerda cuál es la carga vigente; una respuesta que llega
      tarde se descarta en vez de pisar a la buena. */
   const cargaRef = useRef(null);
+  /* Le pone el ID permanente a lo que se guardó antes de que existiera. Se
+     escribe producto por producto —no en una transacción— porque el estado a
+     medias es perfectamente válido: los que ya lo tienen no se vuelven a tocar
+     y la próxima carga termina lo que quedó. Un fallo aquí no se le grita al
+     dueño: no es algo que él haya pedido ni que pueda arreglar. */
+  async function migrarIds(id, items, vigente) {
+    try {
+      const b = Identidad.planearBackfill(items);
+      if (!b.porAsignar.length) return;
+      const hechos = [];
+      for (const item of b.porAsignar) {
+        try {
+          await storage.set(claveProducto(id, item.id), JSON.stringify(item));
+          hechos.push(item);
+        } catch (e) { /* este se queda para la próxima carga */ }
+      }
+      if (!hechos.length || (typeof vigente === "function" && !vigente())) return;
+      const porId = new Map(hechos.map((p) => [p.id, p]));
+      setCatalogo((prev) => prev.map((p) => porId.get(p.id) || p));
+      if (b.resumen.reemplazados) console.warn("[INEDIT] IDs internos inválidos reemplazados:", b.resumen.reemplazados);
+    } catch (e) { console.warn("[INEDIT] Migración de IDs incompleta:", e && e.message); }
+  }
+
   async function cargarNegocio(id) {
     cargaRef.current = id;
     const vigente = () => cargaRef.current === id;
@@ -712,6 +748,13 @@ export default function App({ onSalir }) {
       const items = filas.map((f) => f.valor).filter(Boolean);
       items.sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0));
       setCatalogo(items);
+      /* MIGRACIÓN DEL ID PERMANENTE. Los productos guardados antes de que el ID
+         existiera no lo tienen, y sin él no se pueden ni reimportar ni editar
+         en masa. Se les pone al cargar, UNA vez: `planearBackfill` devuelve
+         solo los que faltan, así que la segunda carga no escribe nada.
+         Va aislada y sin `await`: el catálogo ya está en pantalla y su fallo no
+         puede quitarlo. */
+      migrarIds(id, items, vigente);
     } catch (e) { if (vigente()) setCatalogo([]); }
     if (!vigente()) return;
     const ap = { dict: {}, sin: {} };
@@ -794,6 +837,21 @@ export default function App({ onSalir }) {
       const vc = gc && gc.value ? JSON.parse(gc.value) : null;
       setCatAprobadas((vc && Array.isArray(vc.aprobadas)) ? vc.aprobadas : []);
     } catch (e) { setCatAprobadas([]); }
+
+    /* BITÁCORA del negocio. Va aparte del catálogo a propósito: si no carga, el
+       catálogo se ve igual y lo único que falta es poder mirar el historial.
+       Un producto nunca depende de que su historia cargue. */
+    setVerBitacora(null); setMasiva(null); setConfirmarPrecio(null);
+    try {
+      const gb = await storage.get(Bitacora.claveBitacora(id));
+      const vb = gb && gb.value ? JSON.parse(gb.value) : null;
+      setBitacora(Array.isArray(vb) ? vb : []);
+    } catch (e) { setBitacora([]); }
+    /* Del estreno solo se lee lo único que no se puede deducir: si lo escondió. */
+    try {
+      const ge = await storage.get(Estreno.claveEstreno(id));
+      setCfgEstreno(ge && ge.value ? JSON.parse(ge.value) : {});
+    } catch (e) { setCfgEstreno({}); }
 
     /* Fase 6.5: BORRADOR de la lista (texto + Excel) que quedó sin procesar antes
        de una recarga. Reemplaza lo que hubiera en pantalla, así al cambiar de
@@ -1057,16 +1115,54 @@ export default function App({ onSalir }) {
      cuentan ciertos. Nunca se dice «no se pudo guardar el producto» porque
      falló el precio — sería la cuarta repetición del patrón que esta tanda
      lleva cuatro fases cerrando. */
-  async function ponerPrecio(idProducto, ficha) {
+  /* Guardar un precio calculado NO puede pisar en silencio uno que puso el
+     dueño o que vino del archivo del ERP. Si el que hay está protegido y el
+     número cambia, esto NO escribe: devuelve `requiereConfirmacion` y quien
+     llama pregunta. Con `confirmado` en verdadero, escribe y deja anotado a qué
+     precio pisó. */
+  async function ponerPrecio(idProducto, ficha, opciones = {}) {
+    const actual = precios[idProducto] || null;
+    const plan = PrecioFijado.planearRecalculo(actual, ficha && ficha.precioFinal);
+    if (plan.accion === "igual") return { guardado: true, sinCambio: true, registro: actual, motivo: "", plan };
+    const paso = PrecioFijado.aplicarRecalculo(plan, {}, { confirmado: !!opciones.confirmado });
+    if (!paso.ok && paso.requiereConfirmacion)
+      return { guardado: false, requiereConfirmacion: true, plan, motivo: paso.motivo };
+    if (!paso.ok) return { guardado: false, registro: null, motivo: paso.motivo, plan };
+
     const r = await Precio.guardarPrecio({ wsId, idProducto, ficha, escribir: escribirProducto });
-    if (r.guardado) setPrecios((p) => ({ ...p, [idProducto]: r.registro }));
-    return r;
+    if (!r.guardado) return { ...r, plan };
+    /* El registro que devuelve `guardarPrecio` no sabe de orígenes; se le añade
+       aquí lo que hace falta para que la próxima recalculada lea bien de dónde
+       venía este precio y a cuál pisó. */
+    const registro = { ...r.registro, origen: PrecioFijado.POR_CALCULO,
+      ...(plan.accion === "confirma" ? { pisoA: { precio: plan.actual, origen: plan.origen, en: Date.now() } } : {}) };
+    if (plan.accion === "confirma") {
+      try { await escribirProducto(Precio.clavePrecio(wsId, idProducto), JSON.stringify(registro)); }
+      catch (e) { /* el precio ya quedó escrito; solo falta la nota de a cuál pisó */ }
+    }
+    setPrecios((p) => ({ ...p, [idProducto]: registro }));
+    /* El cambio de precio entra en la historia del producto como cualquier otra
+       corrección — aislado, después de que la escritura ya ocurrió. */
+    const prod = catalogo.find((p) => p.id === idProducto);
+    if (prod && prod.idInterno) {
+      const a = Bitacora.anotar({ idInterno: prod.idInterno, referencia: prod.referencia, nombre: prod.nombre,
+        cambios: PrecioFijado.cambiosDeBitacora(plan), origen: opciones.origen || "asistente", motivo: opciones.motivo });
+      if (a.ok) await anotarEnBitacora(a.entrada);
+    }
+    return { ...r, registro, plan };
   }
   /* Fase 6.5: precio de venta IMPORTADO tal cual (columna PRECIO_VENTA). NO pasa
      por la calculadora ni se trata como costo — se guarda como el precio del
      producto, marcado "IMPORTADO" para que se vea que no es un cálculo. Si no
      viene PRECIO_VENTA, el producto se importa SIN precio (no se inventa nada). */
   async function guardarPrecioImportado(idProducto, precioVenta) {
+    /* El archivo manda sobre sí mismo: reimportarlo actualiza el precio que él
+       mismo trajo. Lo que NO puede es pisar un precio que puso el dueño a mano
+       —eso es justo lo que el dueño quiso proteger—. Se reporta y no se escribe. */
+    const actual = precios[idProducto] || null;
+    if (actual && PrecioFijado.origenDe(actual) === PrecioFijado.POR_DUENO
+        && PrecioFijado.alPeso(actual.precioFinal) !== PrecioFijado.alPeso(precioVenta))
+      return { guardado: false, respetado: true, motivo: "Ese precio lo puso el dueño; el del archivo no lo reemplaza." };
     const registro = { idProducto, precioFinal: precioVenta, decision: "IMPORTADO", origen: "importado", calculadoEn: Date.now() };
     try {
       await escribirProducto(Precio.PREFIJO_PRECIOS(wsId) + idProducto, JSON.stringify(registro));
@@ -1074,9 +1170,17 @@ export default function App({ onSalir }) {
       return { guardado: true };
     } catch (e) { return { guardado: false }; }
   }
-  async function guardarPrecioDesdeCalculadora() {
+  async function guardarPrecioDesdeCalculadora(confirmado = false) {
     if (!ofrecerPrecio || !calc.resultado) return;
-    const r = await ponerPrecio(ofrecerPrecio.id, calc.resultado);
+    const r = await ponerPrecio(ofrecerPrecio.id, calc.resultado, { confirmado, origen: "edicion-manual" });
+    if (r.requiereConfirmacion) {
+      /* No se decide por el dueño: se le muestra el de ahora, el propuesto y
+         cuánto cambia, y él dice. */
+      setConfirmarPrecio({ id: ofrecerPrecio.id, nombre: ofrecerPrecio.nombre, plan: r.plan });
+      return;
+    }
+    setConfirmarPrecio(null);
+    if (r.sinCambio) { setAviso({ tipo: "ok", texto: "El precio calculado es el mismo que ya tenía." }); setOfrecerPrecio(null); return; }
     setAviso({ tipo: r.guardado ? "ok" : "err", texto: r.guardado
       ? "Precio guardado para " + ofrecerPrecio.nombre + ": $ " + Math.round(calc.resultado.precioFinal).toLocaleString("es-CO") + "."
       : r.motivo });
@@ -1404,18 +1508,123 @@ export default function App({ onSalir }) {
   }
 
   /* ---------------- Catálogo: edición / borrado ---------------- */
+
+  /* Guardar la bitácora es un EFECTO SECUNDARIO de la escritura del producto:
+     va aislado y su fallo no puede negar lo que sí se guardó. Se prefiere un
+     producto corregido sin línea de historia a un «no pude actualizar» falso.
+     Se escribe la lista entera porque es una sola clave JSONB; el tope de
+     `conEntrada` es lo que impide que crezca sin fin. */
+  async function anotarEnBitacora(entradas) {
+    const lista = (Array.isArray(entradas) ? entradas : [entradas]).filter(Boolean);
+    if (!lista.length) return false;
+    let siguiente = bitacora;
+    for (const e of lista) siguiente = Bitacora.conEntrada(siguiente, e);
+    setBitacora(siguiente);
+    try {
+      await storage.set(Bitacora.claveBitacora(wsId), JSON.stringify(siguiente));
+      return true;
+    } catch (e) {
+      console.warn("[INEDIT] El cambio se guardó, pero no quedó en la bitácora:", e && e.message);
+      return false;
+    }
+  }
+
   function abrirEdicion(p) { setEditId(p.id); setEditData({ ...p }); }
   async function guardarEdicion() {
-    const v = validar(editData, catalogo, editId);
-    if (!v.ok) { setAviso({ tipo: "err", texto: "No se puede guardar: " + v.errores[0] }); return; }
-    const item = { ...editData, enlace: urlSegura(editData.enlace), nombre: limpiarNombre(editData.nombre) };
+    const actual = catalogo.find((p) => p.id === editId);
+    if (!actual) { setAviso({ tipo: "err", texto: "Ese producto ya no está en el catálogo." }); return; }
+    /* Lo que el formulario propone, campo a campo. `Edicion.editar` decide qué
+       cambió de verdad, revisa la colisión y arma la entrada de bitácora; aquí
+       solo se limpia lo que esta puerta sabe limpiar. */
+    const propuesta = { ...editData, enlace: urlSegura(editData.enlace), nombre: limpiarNombre(editData.nombre) };
+    const cambios = {};
+    for (const c of Edicion.EDITABLES) if (propuesta[c] !== undefined) cambios[c] = propuesta[c] === "" ? null : propuesta[c];
+
+    const r = Edicion.editar(actual, cambios, {
+      catalogo, validar, avisosDe: advertenciasRef, origen: "edicion-manual",
+    });
+    if (!r.ok) {
+      if (r.sinCambio) { setEditId(null); setEditData(null); setAviso({ tipo: "ok", texto: "No había nada que cambiar." }); return; }
+      setAviso({ tipo: "err", texto: "No se puede guardar: " + r.motivo });
+      return;
+    }
     try {
       // Solo se comparte cómo se deletrea la clave; la escritura, el manejo de
       // errores y el mensaje siguen siendo de esta puerta.
-      await storage.set(claveProducto(wsId, item.id), JSON.stringify(item));
-      setCatalogo(catalogo.map((p) => (p.id === item.id ? item : p)));
-      setEditId(null); setEditData(null); setAviso({ tipo: "ok", texto: "Producto actualizado." });
+      await storage.set(claveProducto(wsId, r.producto.id), JSON.stringify(r.producto));
+      setCatalogo(catalogo.map((p) => (p.id === r.producto.id ? r.producto : p)));
+      setEditId(null); setEditData(null);
+      const obs = (r.observaciones || []).length;
+      setAviso({ tipo: "ok", texto: "Producto actualizado." + (obs ? " Quedó con " + obs + (obs === 1 ? " observación." : " observaciones.") : "") });
+      await anotarEnBitacora(r.entrada);          // aislado: ya está guardado
     } catch (e) { setAviso({ tipo: "err", texto: "No pude actualizar." }); }
+  }
+
+  /* ---------------- Edición por grupo (categoría o familia) ----------------
+     Nada se aplica en caliente: se planea, se muestra, y se aplica SOLO con la
+     firma de lo que se mostró. Si el catálogo cambió entremedio, `Edicion.aplicar`
+     se niega y hay que volver a mirar. */
+  /* El estado del estreno NO se guarda: se deduce de lo que hay. Una bandera
+     «paso 3 hecho» mentiría en cuanto alguien borrara el catálogo o entrara
+     desde otra máquina. Lo único guardado es si el dueño lo escondió. */
+  const estreno = Estreno.estadoDe({
+    negocio: ws && ws.submarca, catalogo,
+    categoriasPendientes: Cat.agruparPropuestas(lote.resultados.pendientes || [], catalogo, catAprobadas),
+    configPrecio: cfgPrecio, oculto: cfgEstreno.oculto,
+  });
+  async function ocultarEstreno() {
+    const c = Estreno.ocultar(cfgEstreno);
+    setCfgEstreno(c);
+    try { await storage.set(Estreno.claveEstreno(wsId), JSON.stringify(c)); } catch (e) { /* se volverá a ver: no es grave */ }
+  }
+
+  function abrirMasiva() {
+    setMasiva({ por: "categoria", valor: "", campo: "familia", nuevo: "", plan: null, motivo: "" });
+  }
+  /* El paso intermedio obligatorio: se planea y se MIRA. `masiva.plan` en nulo
+     es el formulario; con plan, la vista previa. No hay camino que salte de
+     escribir el valor a que esté aplicado. */
+  function planearMasiva() {
+    if (!masiva) return;
+    const filtro = { [masiva.por]: masiva.valor };
+    const cambios = { [masiva.campo]: masiva.nuevo };
+    const plan = Edicion.planearMasiva(catalogo, filtro, cambios, { validar, avisosDe: advertenciasRef });
+    setMasiva((m) => ({ ...m, filtro, cambios, plan }));
+  }
+  async function aplicarMasiva() {
+    if (!masiva || !masiva.plan) return;
+    const r = Edicion.aplicar(masiva.plan, { firma: masiva.plan.firma, origen: "edicion-masiva", motivo: masiva.motivo });
+    if (!r.ok) { setAviso({ tipo: "err", texto: r.motivo }); return; }
+    const escritos = [], fallaron = [];
+    for (const p of r.productos) {
+      try { await storage.set(claveProducto(wsId, p.id), JSON.stringify(p)); escritos.push(p); }
+      catch (e) { fallaron.push(p); }
+    }
+    if (escritos.length) {
+      const porId = new Map(escritos.map((p) => [p.id, p]));
+      const nuevoCatalogo = catalogo.map((p) => porId.get(p.id) || p);
+      setCatalogo(nuevoCatalogo);
+      /* Solo se anota lo que SÍ se escribió: una bitácora que registre cambios
+         que no ocurrieron es peor que no tenerla. */
+      const idsOk = new Set(escritos.map((p) => p.idInterno));
+      await anotarEnBitacora(r.entradas.filter((e) => idsOk.has(e.idInterno)));
+      /* Renombrar una categoría es DOS cosas: mover los productos y arreglar el
+         vocabulario. Sin lo segundo, la categoría nueva solo quedaba admitida
+         por tener productos usándola —y desaparecía del idioma del catálogo en
+         cuanto el último se moviera—, mientras la vieja seguía aprobada
+         invitando a volver a usarla. */
+      const cambioCat = String((masiva.cambios || {}).categoria || "").trim();
+      if (cambioCat) {
+        const nuevas = Cat.renombrada(catAprobadas, String(masiva.filtro.categoria || "").trim(), cambioCat, nuevoCatalogo);
+        setCatAprobadas(nuevas);
+        try { await storage.set(Cat.claveCategorias(wsId), JSON.stringify({ aprobadas: nuevas })); }
+        catch (e) { console.warn("[INEDIT] Los productos se movieron, pero el vocabulario no se pudo guardar:", e && e.message); }
+      }
+    }
+    setMasiva(null);
+    setAviso({ tipo: fallaron.length ? "err" : "ok",
+      texto: escritos.length + " productos actualizados"
+        + (fallaron.length ? "; " + fallaron.length + " no se pudieron guardar y quedaron como estaban." : ".") });
   }
   /* El borrado NO puede mentir: si la base no respondió, el producto sigue ahí y
      hay que decirlo. Antes un catch mudo lo quitaba de la pantalla igualmente y
@@ -1573,80 +1782,149 @@ export default function App({ onSalir }) {
   }
 
   /* ---------------- Excel estructurado ---------------- */
+  /* La plantilla lleva la columna ID PRIMERO y vacía. Vacía significa «este
+     producto es nuevo»; con un ID, «actualiza ESE». Es lo que hace que
+     exportar, corregir una columna y reimportar no duplique el catálogo. */
   function descargarPlantilla() {
-    descargarWB("Plantilla_estructurada_" + ws.submarca.replace(/\s+/g, "_") + ".xlsx",
-      [{ Familia: "ILUMINACIÓN", Categoria: "PANELES LED", Nombre: "PANEL LED REDONDO INCRUSTAR 18W 6500K", Referencia: "PL-RD-IC-18-65", Marca: "", Modelo: "", Nivel: 1, CodigoBarras: "", Enlace: "" }]);
+    const cols = Plantillas.columnasDe(false);
+    const ejemplo = {};
+    for (const c of cols) ejemplo[c] = "";
+    Object.assign(ejemplo, {
+      DESCRIPCION: "PANEL LED REDONDO INCRUSTAR 18W 6500K", CATEGORIA: "PANELES LED",
+      FAMILIA: "ILUMINACIÓN", UNIDAD_DE_MEDIDA: "UND",
+    });
+    descargarWB("Plantilla_estructurada_" + ws.submarca.replace(/\s+/g, "_") + ".xlsx", [ejemplo], cols);
   }
+  /* Exportar devuelve el ID de cada producto. Sin él, el archivo que sale no
+     sirve para volver a entrar: cada fila se leería como un producto nuevo. */
   function exportar(soloFamilia) {
     let items = catalogo;
     if (soloFamilia) items = catalogo.filter((p) => (p.familia || "SIN FAMILIA").toUpperCase() === soloFamilia);
     if (!items.length) { setAviso({ tipo: "err", texto: "No hay productos para exportar." }); return; }
     /* Fase 6: la columna Cantidad distingue SIN DATO (celda vacía) de confirmado
        en 0 — no mostrar como conteo confirmado lo que nunca se registró. */
-    const filas = items.map((p) => ({ Familia: p.familia || "", Categoria: p.categoria || "", Nombre: p.nombre || "", Referencia: p.referencia || "", Marca: p.marca || "", Modelo: p.modelo || "", Nivel: p.nivel || "", CodigoBarras: p.codigoBarras || "", Enlace: p.enlace || "", Cantidad: Inventario.tieneDato(p.cantidad) ? p.cantidad : "" }));
-    descargarWB((soloFamilia ? soloFamilia.replace(/\s+/g, "_") : "Catalogo_" + ws.submarca.replace(/\s+/g, "_")) + ".xlsx", filas);
+    const filas = items.map((p) => ({
+      ID: p.idInterno || "", DESCRIPCION: p.nombre || "", CATEGORIA: p.categoria || "", FAMILIA: p.familia || "",
+      MARCA: p.marca || "", MODELO: p.modelo || "", USO_APLICACION: p.uso || "",
+      SKU_PROVEEDOR: p.sku || "", CODIGO_BARRAS: p.codigoBarras || "", ENLACE: p.enlace || "",
+      REFERENCIA: p.referencia || "",
+      PRECIO_VENTA: (precios[p.id] && precios[p.id].precioFinal) || "",
+      COSTO_UNITARIO: "", VENTA_EN_NEGATIVO: p.ventaEnNegativo || "",
+      UNIDAD_DE_MEDIDA: p.unidadMedida || "",
+      CANTIDAD_INICIAL: Inventario.tieneDato(p.cantidad) ? p.cantidad : "",
+      OBSERVACIONES: (p.observaciones || []).map((o) => o.texto).join(" · "),
+    }));
+    /* El archivo que SALE no es la plantilla que ENTRA: lleva además la
+       referencia ya construida y lo que quedó por revisar. Las dos columnas de
+       más no estorban al volver a entrar —el lector ignora lo que no conoce— y
+       son justo lo que el dueño necesita ver en su hoja de cálculo. */
+    descargarWB((soloFamilia ? soloFamilia.replace(/\s+/g, "_") : "Catalogo_" + ws.submarca.replace(/\s+/g, "_")) + ".xlsx",
+      filas, ["ID", "DESCRIPCION", "REFERENCIA", "CATEGORIA", "FAMILIA", "MARCA", "MODELO",
+        "USO_APLICACION", "SKU_PROVEEDOR", "CODIGO_BARRAS", "ENLACE",
+        "PRECIO_VENTA", "COSTO_UNITARIO", "VENTA_EN_NEGATIVO", "UNIDAD_DE_MEDIDA", "CANTIDAD_INICIAL",
+        "OBSERVACIONES"]);
   }
+  /* La importación estructurada ya NO escribe al leer el archivo: PLANEA y
+     muestra. Antes, subir dos veces la misma lista corregida creaba el catálogo
+     dos veces; ahora el ID permanente empareja cada fila con su producto y una
+     celda vacía significa «no la toco». Nada se escribe hasta que el dueño mira
+     la vista previa y confirma. */
   function importarEstructurado(e) {
     const file = e.target.files && e.target.files[0]; if (!file) return;
     const reader = new FileReader();
-    reader.onload = async (ev) => {
+    reader.onload = (ev) => {
       /* El `try` cubre SOLO la lectura del archivo, que es lo único que su
-         mensaje sabe explicar. Antes envolvía también las escrituras y lo
-         posterior a ellas: si algo fallaba después de guardar N productos, el
-         usuario leía «No pude leer el archivo» con N productos ya en la base.
-         Misma familia que el bug del chat — un fallo posterior desmintiendo una
-         escritura que sí ocurrió. */
-      const errs = []; const listos = []; let base = [...catalogo];
+         mensaje sabe explicar. Nada de esto escribe: si falla, no hay nada a
+         medias que desmentir. */
+      let filas;
       try {
         const wb = XLSX.read(ev.target.result, { type: "array" });
-        const eleccion = Plantillas.elegirHoja(wb, XLSX);
-        if (eleccion.error) { setAviso({ tipo: "err", texto: eleccion.error }); return; }
-        const rows = XLSX.utils.sheet_to_json(wb.Sheets[eleccion.hoja], { defval: "" });
-        for (let i = 0; i < rows.length; i++) {
-          const r = rows[i];
-          const prod = {
-            familia: String(r.Familia || "").trim(), categoria: String(r.Categoria || "").trim(),
-            nombre: limpiarNombre(String(r.Nombre || "").trim().toUpperCase()), referencia: String(r.Referencia || "").trim().toUpperCase(),
-            marca: String(r.Marca || "").trim() || null, modelo: String(r.Modelo || "").trim() || null,
-            nivel: Number(r.Nivel) || 1, codigoBarras: String(r.CodigoBarras || "").trim(), enlace: urlSegura(r.Enlace), atributos: {},
-          };
-          /* Fase 6: conteo inicial opcional. Solo se fija si viene un número
-             (0 incluido = confirmado en cero); columna vacía -> SIN DATO. */
-          const cantIni = String(r.CANTIDAD_INICIAL ?? r.Cantidad ?? r.CANTIDAD ?? r.Stock ?? r.STOCK ?? "").trim();
-          if (cantIni !== "" && Number.isFinite(Number(cantIni))) prod.cantidad = Math.max(0, Math.trunc(Number(cantIni)));
-          const v = validar(prod, base);
-          // Se encadena en `base` para que la fila 20 no repita la referencia
-          // de la fila 3 del mismo archivo.
-          if (v.ok) { listos.push({ prod, i }); base.push({ ...prod, id: "pendiente_" + i }); }
-          else errs.push("Fila " + (i + 2) + ": " + v.errores[0]);
-        }
+        const r = Plantillas.leerLibro(wb, XLSX);
+        if (r.error) { setAviso({ tipo: "err", texto: r.error }); return; }
+        filas = r.filas;
       } catch (er) {
         setAviso({ tipo: "err", texto: "No pude leer el archivo. Usa la plantilla estructurada." });
         return;
       }
-
-      /* Fuera del try de lectura: aquí ya no hay nada que "leer" que pueda
-         fallar, y los fallos de escritura tienen su propio mensaje. */
-      const guardados = [], fallos = [];
-      for (const { prod, i } of listos) {
-        const g = await guardarProducto({
-          wsId, producto: prod, sufijo: i,
-          escribir: escribirProducto, avisosDe: advertenciasRef,
-          /* Sin `aprender`: una fila de hoja de cálculo no trae propuestas de la
-             IA ni sinónimos detectados, así que no hay NADA que aprender de
-             ella. Llamar al aprendizaje aquí sería un no-op disfrazado de
-             mejora. La importación no aprende por su naturaleza, no por olvido. */
-        });
-        if (g.guardado) guardados.push(g.item); else fallos.push(prod);
-      }
-      setCatalogo([...catalogo, ...guardados].sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0)));
-      let txt = guardados.length + " productos importados.";
-      if (fallos.length) txt += " " + fallos.length + " NO se guardaron (la base no respondió): vuelve a importarlos.";
-      if (errs.length) txt += " " + errs.length + " con errores: " + errs.slice(0, 3).join(" · ");
-      setAviso({ tipo: (fallos.length || errs.length) ? "err" : "ok", texto: txt });
+      if (!filas.length) { setAviso({ tipo: "err", texto: "El archivo no trae ninguna fila con datos." }); return; }
+      const plan = Upsert.planear(filas, catalogo, {
+        validarDuro: validar, avisosDe: advertenciasRef,
+        /* La compuerta: una categoría que este negocio no tiene no entra por
+           subir un archivo. Las filas quedan retenidas, no perdidas. */
+        admitida: (c) => Cat.categoriaAdmitida(catalogo, catAprobadas, c),
+      });
+      setPlanImport({ plan, filas, aplicando: false });
     };
     reader.readAsArrayBuffer(file);
     e.target.value = "";
+  }
+
+  /* Aplica lo que se vio en la vista previa. Los nuevos nacen por la puerta
+     única (`guardarProducto`, que es quien pone el ID); los actualizados se
+     escriben sobre su propia clave. Cada escritura que SÍ ocurre deja su línea
+     de bitácora, y ningún fallo posterior puede desmentirla. */
+  async function aplicarImportacion() {
+    if (!planImport || planImport.aplicando) return;
+    const { plan, filas } = planImport;
+    if (!Upsert.planCuadra(plan)) { setAviso({ tipo: "err", texto: "El plan no cuadra: no se aplica." }); return; }
+    setPlanImport((p) => ({ ...p, aplicando: true }));
+
+    const nuevos = [], actualizados = [], fallos = [], entradas = [];
+    const precioDe = (linea) => String((filas[linea - 1] || {}).precioVenta || "").trim();
+
+    for (const n of plan.nuevos) {
+      const g = await guardarProducto({
+        wsId, producto: n.producto, sufijo: n.linea,
+        escribir: escribirProducto, avisosDe: advertenciasRef,
+        /* Sin `aprender`: una fila de hoja de cálculo no trae propuestas de la
+           IA ni sinónimos detectados, así que no hay NADA que aprender de ella.
+           La importación no aprende por su naturaleza, no por olvido. */
+      });
+      if (!g.guardado) { fallos.push(n.nombre); continue; }
+      nuevos.push(g.item);
+      await ponerPrecioDeFila(g.item.id, precioDe(n.linea));
+    }
+    for (const a of plan.actualizados) {
+      const destino = catalogo.find((p) => String(p.idInterno) === String(a.idInterno));
+      if (!destino) { fallos.push(a.nombre); continue; }
+      const item = { ...a.producto, id: destino.id, guardadoEn: destino.guardadoEn };
+      try {
+        await storage.set(claveProducto(wsId, item.id), JSON.stringify(item));
+        actualizados.push(item);
+        const bit = Bitacora.anotar({ idInterno: item.idInterno, referencia: item.referencia, nombre: item.nombre,
+          cambios: a.cambios, origen: "importacion", motivo: "reimportación de la plantilla" });
+        if (bit.ok) entradas.push(bit.entrada);
+        await ponerPrecioDeFila(item.id, precioDe(a.linea));
+      } catch (er) { fallos.push(a.nombre); }
+    }
+
+    if (nuevos.length || actualizados.length) {
+      const porId = new Map(actualizados.map((p) => [p.id, p]));
+      setCatalogo([...catalogo.map((p) => porId.get(p.id) || p), ...nuevos]
+        .sort((a, b) => (b.guardadoEn || 0) - (a.guardadoEn || 0)));
+    }
+    if (entradas.length) await anotarEnBitacora(entradas);   // aislado: ya está escrito
+
+    const r = plan.resumen;
+    let txt = nuevos.length + " productos nuevos · " + actualizados.length + " actualizados";
+    if (r.sinCambio) txt += " · " + r.sinCambio + " ya estaban igual";
+    if (r.observados) txt += " · " + r.observados + " con algo que revisar";
+    if (r.pendientes) txt += " · " + r.pendientes + " esperando que apruebes su categoría";
+    if (r.rechazados) txt += " · " + r.rechazados + " no entraron";
+    if (fallos.length) txt += ". " + fallos.length + " no se pudieron guardar (la base no respondió): vuelve a importarlos.";
+    setPlanImport(null);
+    setAviso({ tipo: (fallos.length || r.rechazados) ? "err" : "ok", texto: txt + "." });
+    if (r.pendientes) setPanelCat(true);
+  }
+
+  /* El precio de venta de la fila, tal cual. NO pasa por la calculadora ni se
+     trata como costo, y un cero no es un precio: es «sin precio». */
+  async function ponerPrecioDeFila(idProducto, texto) {
+    if (!texto) return;
+    try {
+      const pv = Precio.parsearMonto(texto);
+      if (pv.ok && !pv.vacio && pv.valor > 0) await guardarPrecioImportado(idProducto, pv.valor);
+    } catch (er) { /* el producto ya está guardado; el precio se puede poner luego */ }
   }
 
   /* ---------------- v6: Auditoría del catálogo ---------------- */
@@ -2899,6 +3177,26 @@ export default function App({ onSalir }) {
               sub={salud === null ? "ejecuta la auditoría" : new Set(audit.hallazgos.map((h) => h.p.id)).size + " productos con hallazgos"} accent={salud !== null && salud < 90} />
           </div>
 
+          {/* ESTRENO. Se deduce de los datos, así que desaparece solo cuando ya
+              no hace falta y vuelve si alguien deshace un paso. No bloquea nada. */}
+          {estreno.visible && (
+            <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 10 }} className="px-3 py-2.5 mb-3 flex items-start gap-2">
+              <Lightbulb size={15} style={{ color: C.cyanD }} className="mt-0.5 shrink-0" />
+              <div className="min-w-0 flex-1">
+                <div style={{ color: C.navy }} className="text-sm font-semibold">
+                  {estreno.siguiente.titulo}
+                  {estreno.siguiente.cuantos ? " (" + estreno.siguiente.cuantos + ")" : ""}
+                </div>
+                <div style={{ color: C.text }} className="text-xs mt-0.5 leading-relaxed">{estreno.siguiente.accion}</div>
+                <div style={{ color: C.muted }} className="text-[11px] mt-1">
+                  {estreno.siguiente.porque} · Paso {estreno.progreso.hechos + 1} de {estreno.progreso.total}
+                </div>
+              </div>
+              <button onClick={ocultarEstreno} aria-label="Entendido, no mostrar de nuevo" title="Entendido, no mostrar de nuevo"
+                style={{ background: "none", border: "none", color: C.muted, cursor: "pointer", minWidth: 28, minHeight: 28 }}
+                className="shrink-0 in-hover"><X size={13} /></button>
+            </div>
+          )}
           <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
             <h2 style={{ color: C.navy }} className="font-bold flex items-center gap-2"><Package size={18} />Catálogo · {ws.submarca}</h2>
             <div className="flex flex-wrap gap-2 items-center">
@@ -2906,6 +3204,8 @@ export default function App({ onSalir }) {
               <ToolBtn onClick={() => fileRef.current && fileRef.current.click()} icon={<Upload size={14} />} label="Importar estructurado" />
               <ToolBtn onClick={descargarPlantilla} icon={<Download size={14} />} label="Plantilla" />
               <ToolBtn onClick={() => exportar(null)} icon={<Download size={14} />} label="Exportar todo" />
+              <ToolBtn onClick={() => setVerBitacora("todo")} icon={<History size={14} />} label="Historial" />
+              <ToolBtn onClick={abrirMasiva} icon={<Layers size={14} />} label="Cambiar un grupo" />
               <select value={expFam} onChange={(e) => { const f = e.target.value; setExpFam(""); if (f) exportar(f); }}
                 style={{ border: "1px solid " + C.line, borderRadius: 8, background: C.white, color: C.navy, fontFamily: F.sans }} className="px-2 py-1.5 text-xs outline-none">
                 <option value="">Exportar por familia…</option>
@@ -3833,7 +4133,24 @@ export default function App({ onSalir }) {
             </div>
             <div className="px-4 py-3">
               <div style={{ color: C.navy }} className="font-semibold text-base mb-1">{verProd.nombre || "(sin nombre)"}</div>
-              <div style={{ color: C.cyanD, fontFamily: F.mono }} className="text-sm mb-3">{verProd.referencia || "—"}</div>
+              <div style={{ color: C.cyanD, fontFamily: F.mono }} className="text-sm">{verProd.referencia || "—"}</div>
+              <div style={{ color: C.muted, fontFamily: F.mono }} className="text-[10px] mb-3">{verProd.idInterno || "sin ID interno"}</div>
+              {/* Lo que quedó por revisar: entró igual, pero se dice. */}
+              {(verProd.observaciones || []).length > 0 && (
+                <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 8 }} className="p-2.5 mb-3">
+                  <Lbl>Por revisar</Lbl>
+                  {verProd.observaciones.map((o, i) => (
+                    <div key={i} style={{ color: C.text }} className="text-[11px] leading-relaxed">· {o.texto}</div>
+                  ))}
+                </div>
+              )}
+              {verProd.idInterno && (
+                <button onClick={() => { setVerBitacora(verProd.idInterno); setVerProd(null); }}
+                  style={{ background: C.sup, color: C.text, border: "1px solid " + C.line, borderRadius: 8, cursor: "pointer", fontFamily: F.sans }}
+                  className="px-2.5 py-1 text-xs font-medium flex items-center gap-1 mb-3 in-hover">
+                  <History size={13} />Ver su historial ({Bitacora.historialDe(bitacora, verProd.idInterno).length})
+                </button>
+              )}
               <table className="w-full text-xs">
                 <tbody>
                   {[["Categoría", verProd.categoria], ["Familia", verProd.familia], ["Marca", verProd.marca], ["Modelo", verProd.modelo],
@@ -3852,11 +4169,240 @@ export default function App({ onSalir }) {
           </div>
         </div>
       )}
+
+      {/* ===== VISTA PREVIA DE LA IMPORTACIÓN. Nada se escribió todavía. ===== */}
+      {planImport && (
+        <Modal titulo="Esto es lo que va a pasar" icono={<Upload size={15} style={{ color: C.cyanD }} />}
+          cerrar={() => setPlanImport(null)} ancho={640}>
+          <Cuenta plan={planImport.plan.resumen} />
+          <pre style={{ background: C.sup, border: "1px solid " + C.line, borderRadius: 8, color: C.text, fontFamily: F.mono }}
+            className="text-[11px] p-2.5 mt-3 overflow-x-auto whitespace-pre max-h-64 overflow-y-auto">
+            {Upsert.vistaPrevia(planImport.plan, 20) || "Sin cambios."}
+          </pre>
+          {planImport.plan.resumen.pendientes > 0 && (
+            <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 8, color: C.text }}
+              className="text-xs p-2.5 mt-3">
+              <b>{planImport.plan.resumen.pendientes} productos esperan que apruebes su categoría.</b> No se pierden:
+              quedan retenidos hasta que decidas. Categorías nuevas que trae el archivo:
+              <ul className="mt-1.5 space-y-0.5">
+                {Upsert.categoriasPropuestas(planImport.plan).slice(0, 12).map((c) => (
+                  <li key={c.categoria}><b>{c.categoria}</b> — {c.cuantos} {c.cuantos === 1 ? "producto" : "productos"} (p. ej. {c.ejemplo})</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className="flex gap-2 mt-4 justify-end">
+            <BotonSec onClick={() => setPlanImport(null)}>Cancelar</BotonSec>
+            <BotonPri onClick={aplicarImportacion} deshabilitado={planImport.aplicando}>
+              {planImport.aplicando ? "Aplicando…" : "Aplicar"}
+            </BotonPri>
+          </div>
+        </Modal>
+      )}
+
+      {/* ===== EL PRECIO DEL DUEÑO NO SE PISA SIN PREGUNTAR ===== */}
+      {confirmarPrecio && (
+        <Modal titulo="Ese precio ya lo habías puesto" icono={<DollarSign size={15} style={{ color: C.cyanD }} />}
+          cerrar={() => setConfirmarPrecio(null)} ancho={480}>
+          <div style={{ color: C.navy }} className="font-semibold text-sm mb-2">{confirmarPrecio.nombre}</div>
+          <p style={{ color: C.text }} className="text-sm leading-relaxed">{PrecioFijado.legible(confirmarPrecio.plan)}</p>
+          <div className="flex gap-2 mt-4 justify-end">
+            <BotonSec onClick={() => { setConfirmarPrecio(null); setOfrecerPrecio(null); }}>Dejar el que está</BotonSec>
+            <BotonPri onClick={() => guardarPrecioDesdeCalculadora(true)}>Sí, cambiarlo</BotonPri>
+          </div>
+        </Modal>
+      )}
+
+      {/* ===== BITÁCORA: quién cambió qué, y de qué a qué ===== */}
+      {verBitacora && (
+        <Modal titulo={verBitacora === "todo" ? "Historial de cambios" : "Historial de este producto"}
+          icono={<History size={15} style={{ color: C.cyanD }} />} cerrar={() => setVerBitacora(null)} ancho={640}>
+          {(() => {
+            const lista = verBitacora === "todo" ? bitacora : Bitacora.historialDe(bitacora, verBitacora);
+            if (!lista.length) return <p style={{ color: C.muted }} className="text-sm">Todavía no hay cambios registrados.</p>;
+            const r = Bitacora.resumen(lista);
+            return (
+              <>
+                <div style={{ color: C.muted }} className="text-xs mb-3">
+                  {r.entradas} cambios sobre {r.productos} {r.productos === 1 ? "producto" : "productos"}.
+                </div>
+                <div className="space-y-1.5 max-h-80 overflow-y-auto">
+                  {lista.slice(0, 200).map((e) => (
+                    <div key={e.id} style={{ background: C.sup, border: "1px solid " + C.line, borderRadius: 8 }} className="px-2.5 py-2">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span style={{ color: C.navy }} className="text-xs font-semibold truncate">{e.nombre || e.idInterno}</span>
+                        <span style={{ color: C.muted, fontFamily: F.mono }} className="text-[10px] shrink-0">
+                          {new Date(e.en).toLocaleString("es-CO")}
+                        </span>
+                      </div>
+                      <div style={{ color: C.text }} className="text-[11px] mt-1">
+                        {e.cambios.map((c, i) => (
+                          <span key={i}>{i > 0 && " · "}{c.campo}: «{String(c.de) || "—"}» → «{String(c.a) || "—"}»</span>
+                        ))}
+                      </div>
+                      <div style={{ color: C.muted }} className="text-[10px] mt-1">
+                        {e.origen}{e.quien && e.quien !== "equipo" ? " · " + e.quien : ""}{e.motivo ? " · " + e.motivo : ""}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            );
+          })()}
+        </Modal>
+      )}
+
+      {/* ===== EDICIÓN POR GRUPO. Se ve entero antes de tocar nada. ===== */}
+      {masiva && (
+        <Modal titulo="Cambiar un grupo de productos" icono={<Layers size={15} style={{ color: C.cyanD }} />}
+          cerrar={() => setMasiva(null)} ancho={640}>
+          {!masiva.plan ? (
+            <>
+              <p style={{ color: C.muted }} className="text-xs mb-3">
+                Nada se cambia todavía: primero vas a ver exactamente qué productos se tocan y de qué valor a cuál.
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <Lbl>Qué grupo</Lbl>
+                  <select value={masiva.por} onChange={(e) => setMasiva((m) => ({ ...m, por: e.target.value, valor: "" }))}
+                    style={{ border: "1px solid " + C.line, borderRadius: 6, background: C.white, color: C.text }}
+                    className="px-2 py-1 text-sm outline-none w-full">
+                    <option value="categoria">Por categoría</option>
+                    <option value="familia">Por familia</option>
+                    <option value="marca">Por marca</option>
+                  </select>
+                </div>
+                <div>
+                  <Lbl>Cuál</Lbl>
+                  <select value={masiva.valor} onChange={(e) => setMasiva((m) => ({ ...m, valor: e.target.value }))}
+                    style={{ border: "1px solid " + C.line, borderRadius: 6, background: C.white, color: C.text }}
+                    className="px-2 py-1 text-sm outline-none w-full">
+                    <option value="">Elige…</option>
+                    {[...new Set(catalogo.map((p) => String(p[masiva.por] || "").trim()).filter(Boolean))]
+                      .sort().map((v) => <option key={v} value={v}>{v}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <Lbl>Qué campo cambiar</Lbl>
+                  <select value={masiva.campo} onChange={(e) => setMasiva((m) => ({ ...m, campo: e.target.value }))}
+                    style={{ border: "1px solid " + C.line, borderRadius: 6, background: C.white, color: C.text }}
+                    className="px-2 py-1 text-sm outline-none w-full">
+                    {["familia", "categoria", "marca", "unidadMedida", "uso"].map((c) => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                </div>
+                <div>
+                  <Lbl>Nuevo valor</Lbl>
+                  <input value={masiva.nuevo} onChange={(e) => setMasiva((m) => ({ ...m, nuevo: e.target.value }))}
+                    style={{ border: "1px solid " + C.line, borderRadius: 6, background: C.white, color: C.text }}
+                    className="px-2 py-1 text-sm outline-none w-full" />
+                </div>
+              </div>
+              {masiva.valor && (
+                <div style={{ background: C.sup, border: "1px solid " + C.line, borderRadius: 8 }} className="mt-3 p-2.5">
+                  <Lbl>Cómo está hoy ese grupo</Lbl>
+                  {Edicion.auditarGrupo(catalogo, { [masiva.por]: masiva.valor }).informe
+                    .filter((x) => x.disperso || x.sinDato)
+                    .slice(0, 4).map((x) => (
+                      <div key={x.campo} style={{ color: C.text }} className="text-[11px]">
+                        <b>{x.campo}</b>: {x.valores.slice(0, 4).map((v) => v.valor + " (" + v.cuantos + ")").join(" · ")}
+                        {x.valores.length > 4 ? " …" : ""}
+                      </div>
+                    ))}
+                </div>
+              )}
+              <div className="flex gap-2 mt-4 justify-end">
+                <BotonSec onClick={() => setMasiva(null)}>Cancelar</BotonSec>
+                <BotonPri onClick={planearMasiva} deshabilitado={!masiva.valor || !String(masiva.nuevo).trim()}>Ver qué pasaría</BotonPri>
+              </div>
+            </>
+          ) : (
+            <>
+              <div style={{ color: C.text }} className="text-sm mb-2">
+                {masiva.plan.resumen.seleccionados} seleccionados · <b>{masiva.plan.resumen.aplicables} cambian</b>
+                {masiva.plan.resumen.sinCambio ? " · " + masiva.plan.resumen.sinCambio + " ya estaban así" : ""}
+                {masiva.plan.resumen.bloqueados ? " · " + masiva.plan.resumen.bloqueados + " no se pueden" : ""}
+              </div>
+              <pre style={{ background: C.sup, border: "1px solid " + C.line, borderRadius: 8, color: C.text, fontFamily: F.mono }}
+                className="text-[11px] p-2.5 overflow-x-auto whitespace-pre max-h-64 overflow-y-auto">
+                {Edicion.vistaPreviaMasiva(masiva.plan, 25)}
+              </pre>
+              <div className="mt-3">
+                <Lbl>Por qué (queda en la bitácora)</Lbl>
+                <input value={masiva.motivo} onChange={(e) => setMasiva((m) => ({ ...m, motivo: e.target.value }))}
+                  placeholder="unificar la familia, corregir la marca…"
+                  style={{ border: "1px solid " + C.line, borderRadius: 6, background: C.white, color: C.text }}
+                  className="px-2 py-1 text-sm outline-none w-full" />
+              </div>
+              <div className="flex gap-2 mt-4 justify-end">
+                <BotonSec onClick={() => setMasiva((m) => ({ ...m, plan: null }))}>Volver</BotonSec>
+                <BotonPri onClick={aplicarMasiva} deshabilitado={!masiva.plan.resumen.aplicables}>
+                  Aplicar a {masiva.plan.resumen.aplicables}
+                </BotonPri>
+              </div>
+            </>
+          )}
+        </Modal>
+      )}
     </div>
   );
 }
 
 /* ---------------- Componentes auxiliares ---------------- */
+
+/* Un solo modal para los cuatro paneles nuevos. Se escribió una vez y no cuatro
+   porque la diferencia entre ellos es el contenido, no el marco: cuatro copias
+   del mismo `position: fixed` se desincronizan a la primera corrección. */
+function Modal({ titulo, icono, cerrar, ancho, children }) {
+  return (
+    <div onClick={cerrar} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.62)", zIndex: 50 }}
+      className="flex items-center justify-center p-4 in-fade">
+      <div onClick={(e) => e.stopPropagation()}
+        style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 14, maxWidth: ancho || 520, width: "100%", maxHeight: "85vh" }}
+        className="overflow-y-auto">
+        <div style={{ borderBottom: "1px solid " + C.line }} className="px-4 py-2 flex items-center justify-between">
+          <span style={{ color: C.navy }} className="font-semibold text-sm flex items-center gap-2">{icono}{titulo}</span>
+          <button onClick={cerrar} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }}><X size={16} /></button>
+        </div>
+        <div className="px-4 py-3">{children}</div>
+      </div>
+    </div>
+  );
+}
+function BotonPri({ onClick, deshabilitado, children }) {
+  return (
+    <button onClick={onClick} disabled={deshabilitado}
+      style={{ background: deshabilitado ? C.line : C.cyan, color: deshabilitado ? C.muted : C.sobreCian,
+        border: "none", borderRadius: 8, cursor: deshabilitado ? "default" : "pointer", fontFamily: F.sans }}
+      className="px-3 py-1.5 text-sm font-semibold in-hover">{children}</button>
+  );
+}
+function BotonSec({ onClick, children }) {
+  return (
+    <button onClick={onClick}
+      style={{ background: C.sup, color: C.text, border: "1px solid " + C.line, borderRadius: 8, cursor: "pointer", fontFamily: F.sans }}
+      className="px-3 py-1.5 text-sm font-medium in-hover">{children}</button>
+  );
+}
+/* El cuadre de la importación, en palabras. Se nombra «no entran» y no «errores»
+   porque un producto retenido por su categoría no es un error de nadie. */
+function Cuenta({ plan }) {
+  const filas = [
+    ["Nuevos", plan.nuevos], ["Se actualizan", plan.actualizados],
+    ["Ya estaban igual", plan.sinCambio], ["Esperan aprobación", plan.pendientes], ["No entran", plan.rechazados],
+  ].filter(([, n]) => n > 0);
+  return (
+    <div>
+      <div style={{ color: C.text }} className="text-sm">
+        <b>{plan.filas}</b> filas leídas: {filas.map(([k, n]) => k.toLowerCase() + " " + n).join(" · ") || "nada que hacer"}.
+      </div>
+      {plan.observados > 0 && (
+        <div style={{ color: C.muted }} className="text-xs mt-1">
+          {plan.observados} entran con algo que revisar. No se pierde ninguno.
+        </div>
+      )}
+    </div>
+  );
+}
 function TabBtn({ active, onClick, icon, label }) {
   return (
     <button onClick={onClick}
