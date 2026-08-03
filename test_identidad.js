@@ -199,6 +199,19 @@ ok("el texto de sugerencia usa el color secundario del tema",
 ok("ningún campo lleva un color fijo en su estilo (era el apaño del mismo bug)",
   !/style=\{\{ color: "#000" \}\}/.test(app));
 
+/* Un backtick dentro del bloque <style>{` … `} CIERRA la cadena y el build
+   revienta con un error de sintaxis que no menciona el backtick por ninguna
+   parte. Me pasó escribiendo estos mismos comentarios: puse `color-scheme`
+   entre comillas invertidas por costumbre de markdown. La batería lo caza en
+   un segundo; el build tarda ocho y el mensaje no ayuda. */
+{
+  const ini = app.indexOf("<style>{`");
+  const fin = app.indexOf("`}</style>", ini);
+  const bloque = ini >= 0 && fin > ini ? app.slice(ini + 9, fin) : "";
+  ok("el bloque <style> no contiene backticks (cerrarían la cadena)",
+    ini >= 0 && fin > ini && !bloque.includes("`"));
+}
+
 /* La regla que motivó separar los dos cianes. */
 ok("negro sobre cian puro pasa AA (" + r2("#000000", "#07C7E7") + ":1)", r2("#000000", "#07C7E7") >= AA);
 ok("blanco sobre cian puro NO pasa (" + r2("#FFFFFF", "#07C7E7") + ":1) — por eso el texto encima del cian es negro",

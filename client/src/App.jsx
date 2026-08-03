@@ -2315,7 +2315,7 @@ export default function App({ onSalir }) {
            un parche por campo se desincroniza a la primera, y cualquier campo
            que se añada mañana nacería roto otra vez.
 
-           `color-scheme` además le dice al navegador de qué color pintar lo que
+           color-scheme ademas le dice al navegador de qué color pintar lo que
            NO controlamos: la flecha del select, el cursor, la barra de scroll y
            el calendario de los campos de fecha.
         =================================================================== */
