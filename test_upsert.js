@@ -208,6 +208,26 @@ const ok = (n, c, x) => { if (c) { pass++; console.log("  ✓ " + n); } else { f
         .nuevos[0].producto.categoria === "GRIFERÍA LAVAMANOS");
   }
 
+  console.log("— EL COSTO UNITARIO DEL ERP NO SE TIRA —");
+  {
+    /* La plantilla lo leía desde el bloque 1 pero no llegaba al producto: se
+       leía y se descartaba. Hoy el archivo real lo trae vacío en las 737 filas,
+       así que no se perdió nada — pero el primer archivo con costos lo habría
+       estrenado, y en silencio. */
+    ok("filaAProducto lo conserva", U.filaAProducto({ descripcion: "X", costoUnitario: "9000" }).costoUnitario === "9000");
+    ok("está entre los campos que se fusionan", U.CAMPOS.includes("costoUnitario"));
+    const plan = U.planear([{ descripcion: "TUBO", referencia: "TB-9", categoria: "C", costoUnitario: "9000" }],
+      [], { azar, validarDuro: validar });
+    ok("un producto nuevo lo guarda", plan.nuevos[0].producto.costoUnitario === "9000");
+    const conCosto = [{ idInterno: ID_A, nombre: "TUBO", referencia: "TB-1", categoria: "C", costoUnitario: "9000" }];
+    ok("reimportar el mismo costo no cuenta como cambio",
+      U.planear([{ idInterno: ID_A, costoUnitario: "9000" }], conCosto, { azar, validarDuro: validar }).resumen.sinCambio === 1);
+    ok("un costo distinto sí actualiza",
+      U.planear([{ idInterno: ID_A, costoUnitario: "9500" }], conCosto, { azar, validarDuro: validar }).resumen.actualizados === 1);
+    ok("y una celda vacía NO borra el costo que ya había",
+      U.planear([{ idInterno: ID_A, costoUnitario: "" }], conCosto, { azar, validarDuro: validar }).resumen.sinCambio === 1);
+  }
+
   console.log("— CASOS BORDE —");
   {
     ok("lista vacía da un plan que cuadra", U.planCuadra(U.planear([], catalogo, { azar })));

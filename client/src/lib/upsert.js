@@ -27,6 +27,11 @@ import { revisar, conObservaciones } from "./revision.js";
 export const CAMPOS = [
   "nombre", "referencia", "categoria", "familia", "marca", "modelo", "uso",
   "sku", "codigoBarras", "enlace", "cantidad", "unidadMedida", "ventaEnNegativo",
+  /* El costo unitario del ERP. La plantilla ya lo leía desde el bloque 1, pero
+     no llegaba hasta aquí: se leía y se tiraba. Hoy el archivo real lo trae
+     vacío en las 737 filas, así que no se perdió ningún dato — pero el hueco
+     estaba, y el primer archivo que traiga costos lo habría estrenado. */
+  "costoUnitario",
 ];
 
 /* Traduce una fila de la plantilla al vocabulario del producto. Vive aquí y no
@@ -40,6 +45,7 @@ export function filaAProducto(fila) {
     marca: f.marca || "", modelo: f.modelo || "", uso: f.uso || "",
     sku: f.sku || "", codigoBarras: f.codigoBarras || "", enlace: f.enlace || "",
     unidadMedida: f.unidadMedida || "", ventaEnNegativo: f.ventaEnNegativo || "",
+    costoUnitario: f.costoUnitario || "",
   };
   const c = String(f.cantidadInicial || "").trim();
   if (c !== "" && Number.isFinite(Number(c))) p.cantidad = Math.max(0, Math.trunc(Number(c)));

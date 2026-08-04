@@ -1809,7 +1809,7 @@ export default function App({ onSalir }) {
       SKU_PROVEEDOR: p.sku || "", CODIGO_BARRAS: p.codigoBarras || "", ENLACE: p.enlace || "",
       REFERENCIA: p.referencia || "",
       PRECIO_VENTA: (precios[p.id] && precios[p.id].precioFinal) || "",
-      COSTO_UNITARIO: "", VENTA_EN_NEGATIVO: p.ventaEnNegativo || "",
+      COSTO_UNITARIO: p.costoUnitario || "", VENTA_EN_NEGATIVO: p.ventaEnNegativo || "",
       UNIDAD_DE_MEDIDA: p.unidadMedida || "",
       CANTIDAD_INICIAL: Inventario.tieneDato(p.cantidad) ? p.cantidad : "",
       OBSERVACIONES: (p.observaciones || []).map((o) => o.texto).join(" · "),
