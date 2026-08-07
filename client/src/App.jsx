@@ -29,6 +29,7 @@ import * as Bitacora from "./lib/bitacora.js";
 import * as Estreno from "./lib/estreno.js";
 import * as PrecioFijado from "./lib/precioFijado.js";
 import * as Upsert from "./lib/upsert.js";
+import * as Parecidos from "./lib/parecidos.js";
 
 /* ============================================================================
    SISTEMA INEDIT — Asistente de Estandarización de Productos · V1
@@ -578,6 +579,10 @@ export default function App({ onSalir }) {
      se está resolviendo en el chat. Sin esto, resolver una pendiente en el chat
      tiraba lo que el dueño ya había escrito en su Excel. */
   const [datosDeFila, setDatosDeFila] = useState(null);
+  /* Aviso de productos parecidos al crear. `parecidosVistos` recuerda que ya se
+     mostró para ESTA propuesta: se avisa una vez y se deja decidir. */
+  const [avisoParecidos, setAvisoParecidos] = useState(null);
+  const [parecidosVistos, setParecidosVistos] = useState(false);
   const [propuestaChat, setPropuestaChat] = useState(null); // { categoria, familia, gemela } en el chat     // pulso de "Guardado ✓" del auto-guardado
   const [uso, setUso] = useState(null);                // { ok, usadas, techo, restantes } | { ok:false }
   const [usados, setUsados] = useState(0);             // productos creados en ESTA sesión
@@ -954,6 +959,7 @@ export default function App({ onSalir }) {
        conversación no puede heredarlos, o el precio de una línea acabaría en
        el producto de otra. */
     setDatosDeFila(null);
+    setAvisoParecidos(null); setParecidosVistos(false);
   }
   function cambiarNegocio(id) {
     const w = workspaces.find((x) => x.id === id); if (!w) return;
@@ -1446,6 +1452,14 @@ export default function App({ onSalir }) {
     /* Si existe con otra ortografía, se usa la ya fijada (no se crea variante). */
     const equivChat = Cat.categoriaEquivalente(catalogo, catAprobadas, producto.categoria);
     if (equivChat && equivChat !== producto.categoria) producto.categoria = equivChat;
+    /* ¿HAY YA ALGO PARECIDO? Avisa, no bloquea: quien crea el producto sabe
+       cosas que el catálogo no. Se muestra UNA vez —si vuelve a confirmar, se
+       entiende que ya miró—, porque un aviso que hay que despachar dos veces
+       para la misma decisión es el que se aprende a ignorar. */
+    if (!parecidosVistos) {
+      const similares = Parecidos.parecidosDe(producto, catalogo);
+      if (similares.length) { setAvisoParecidos({ similares, nombre: producto.nombre }); return; }
+    }
     /* ANTES: la escritura y el aprendizaje compartían un mismo `try`. Si el
        aprendizaje lanzaba, el banner decía «No pude guardar el producto» aunque
        el producto YA estaba escrito y ya aparecía en el catálogo; además
@@ -4380,11 +4394,68 @@ export default function App({ onSalir }) {
         </div>
       )}
 
+      {/* ===== ¿YA HAY ALGO PARECIDO? Avisa y deja decidir. ===== */}
+      {avisoParecidos && (
+        <Modal titulo="Puede que este producto ya exista" icono={<Copy size={15} style={{ color: C.cyanD }} />}
+          cerrar={() => setAvisoParecidos(null)} ancho={560}>
+          <p style={{ color: C.text }} className="text-sm mb-2">
+            {Parecidos.legible(avisoParecidos.similares, avisoParecidos.nombre)}
+          </p>
+          <div className="space-y-1.5">
+            {avisoParecidos.similares.map((s, i) => (
+              <div key={i} style={{ background: C.sup, border: "1px solid " + C.line, borderRadius: 8 }} className="px-2.5 py-2">
+                <div style={{ color: C.navy }} className="text-sm font-semibold">{s.producto.nombre}</div>
+                <div style={{ color: C.cyanD, fontFamily: F.mono }} className="text-xs">{s.producto.referencia || "—"}</div>
+                <div style={{ color: C.muted }} className="text-[11px] mt-0.5">
+                  {s.identico ? "Nombre idéntico" : "Se parecen un " + Math.round(s.parecido * 100) + "%"}
+                  {s.producto.marca ? " · marca " + s.producto.marca : " · sin marca"}
+                  {precios[s.producto.id] ? " · $ " + Number(precios[s.producto.id].precioFinal).toLocaleString("es-CO") : ""}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="flex gap-2 mt-4 justify-end">
+            <BotonSec onClick={() => setAvisoParecidos(null)}>Cancelar</BotonSec>
+            <BotonPri onClick={() => { setParecidosVistos(true); setAvisoParecidos(null); setTimeout(confirmar, 0); }}>
+              Es distinto, guardar igual
+            </BotonPri>
+          </div>
+        </Modal>
+      )}
+
       {/* ===== VISTA PREVIA DE LA IMPORTACIÓN. Nada se escribió todavía. ===== */}
       {planImport && (
         <Modal titulo="Esto es lo que va a pasar" icono={<Upload size={15} style={{ color: C.cyanD }} />}
           cerrar={() => setPlanImport(null)} ancho={640}>
           <Cuenta plan={planImport.plan.resumen} />
+          {/* PARECIDOS TAMBIÉN AQUÍ. Crear uno a uno e importar en masa producen
+              el mismo duplicado, y este es el camino por el que entran cientos
+              de golpe: avisar solo en el chat dejaría abierta la puerta grande.
+              Se compara contra el catálogo Y contra las otras filas del archivo. */}
+          {(() => {
+            const r = Parecidos.parecidosEnTanda(planImport.plan.nuevos.map((n) => n.producto), catalogo);
+            if (!r.conAviso) return null;
+            return (
+              <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 8, color: C.text }}
+                className="text-xs p-2.5 mt-3">
+                <div style={{ color: C.navy }} className="font-semibold text-sm mb-1 flex items-center gap-1.5">
+                  <Copy size={14} style={{ color: C.cyanD }} />
+                  {r.conAviso} {r.conAviso === 1 ? "producto se parece" : "productos se parecen"} a algo que ya existe
+                </div>
+                <p className="mb-1.5">No se bloquea nada: míralos y decide. Si son distintos, aplica normalmente.</p>
+                <div className="space-y-1 max-h-40 overflow-y-auto">
+                  {r.avisos.slice(0, 12).map((a) => (
+                    <div key={a.linea}>
+                      <b>{String(a.producto.nombre).slice(0, 42)}</b>
+                      <span style={{ color: C.muted }}> ~ {String(a.parecidos[0].producto.nombre).slice(0, 40)}
+                        {a.parecidos[0].identico ? " (nombre idéntico)" : " (" + Math.round(a.parecidos[0].parecido * 100) + "%)"}</span>
+                    </div>
+                  ))}
+                  {r.avisos.length > 12 && <div style={{ color: C.muted }}>… y {r.avisos.length - 12} más</div>}
+                </div>
+              </div>
+            );
+          })()}
           <pre style={{ background: C.sup, border: "1px solid " + C.line, borderRadius: 8, color: C.text, fontFamily: F.mono }}
             className="text-[11px] p-2.5 mt-3 overflow-x-auto whitespace-pre max-h-64 overflow-y-auto">
             {Upsert.vistaPrevia(planImport.plan, 20) || "Sin cambios."}
