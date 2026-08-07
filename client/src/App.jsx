@@ -1847,26 +1847,61 @@ export default function App({ onSalir }) {
         return;
       }
       if (!filas.length) { setAviso({ tipo: "err", texto: "El archivo no trae ninguna fila con datos." }); return; }
-      const plan = Upsert.planear(filas, catalogo, {
-        validarDuro: validar, avisosDe: advertenciasRef,
-        /* La compuerta: una categoría que este negocio no tiene no entra por
-           subir un archivo. Las filas quedan retenidas, no perdidas. */
-        admitida: (c) => Cat.categoriaAdmitida(catalogo, catAprobadas, c),
-        /* Y la ortografía ya fijada manda sobre la del archivo: un archivo que
-           trae la categoría sin tilde no está pidiendo otra categoría, es la
-           misma escrita peor. Sin esto, reimportar deshacía un renombre en
-           silencio. Para la familia se busca en el propio catálogo, que es
-           donde vive su ortografía —no hay lista de familias aprobadas—. */
-        fijada: (campo, v) => {
-          if (campo === "categoria") return Cat.categoriaEquivalente(catalogo, catAprobadas, v) || v;
-          const k = claveComparacion(v);
-          return catalogo.map((p) => p && p[campo]).find((x) => x && claveComparacion(x) === k) || v;
-        },
-      });
-      setPlanImport({ plan, filas, aplicando: false });
+      setPlanImport({ plan: planDeImportacion(filas, catAprobadas), filas, aprobadas: catAprobadas, aplicando: false });
     };
     reader.readAsArrayBuffer(file);
     e.target.value = "";
+  }
+
+  /* El plan se REHACE cada vez que el dueño aprueba una categoría, en vez de
+     dejar las filas retenidas en una cola aparte.
+
+     EL BUG QUE ESTO CIERRA: el resumen decía «33 esperando que apruebes su
+     categoría» y el panel de aprobación salía vacío, porque eran DOS FUENTES
+     distintas —el resumen contaba `plan.resumen.pendientes` del upsert y el
+     panel leía `lote.resultados.pendientes`, la cola del lote de IA— y nadie
+     las conectó. Peor: al cerrar el plan, esas 33 filas se descartaban sin
+     dejar rastro.
+
+     La solución no es sincronizar las dos colas: es no tener la segunda. Las
+     categorías se deciden AQUÍ, con el archivo delante, y el plan se recalcula.
+     Dos fuentes no se pueden desincronizar si solo hay una. */
+  function planDeImportacion(filas, aprobadas) {
+    return Upsert.planear(filas, catalogo, {
+      validarDuro: validar, avisosDe: advertenciasRef,
+      /* La compuerta: una categoría que este negocio no tiene no entra por
+         subir un archivo. Las filas quedan retenidas, no perdidas. */
+      admitida: (c) => Cat.categoriaAdmitida(catalogo, aprobadas, c),
+      /* Y la ortografía ya fijada manda sobre la del archivo: un archivo que
+         trae la categoría sin tilde no está pidiendo otra categoría, es la
+         misma escrita peor. Sin esto, reimportar deshacía un renombre en
+         silencio. Para la familia se busca en el propio catálogo, que es
+         donde vive su ortografía —no hay lista de familias aprobadas—. */
+      fijada: (campo, v) => {
+        if (campo === "categoria") return Cat.categoriaEquivalente(catalogo, aprobadas, v) || v;
+        const k = claveComparacion(v);
+        return catalogo.map((p) => p && p[campo]).find((x) => x && claveComparacion(x) === k) || v;
+      },
+    });
+  }
+
+  /* Aprobar una categoría desde la vista previa: entra al vocabulario y el plan
+     se recalcula al instante, así el dueño VE cómo las filas retenidas pasan a
+     entrar. Se persiste de una vez —no al aplicar— porque aprobar vocabulario
+     es una decisión suya, valga o no la importación que la destapó. */
+  async function aprobarCategoriaEnImport(categoria, fusionarCon) {
+    if (!planImport) return;
+    const destino = String(fusionarCon || categoria).trim();
+    const aprobadas = Cat.conAprobada(planImport.aprobadas || catAprobadas, destino);
+    /* Si el dueño la fusiona con una existente, las filas del archivo tienen que
+       llevar la categoría de DESTINO, no la que traían. */
+    const filas = fusionarCon
+      ? planImport.filas.map((f) => (claveComparacion(f.categoria) === claveComparacion(categoria) ? { ...f, categoria: destino } : f))
+      : planImport.filas;
+    setCatAprobadas(aprobadas);
+    setPlanImport({ ...planImport, filas, aprobadas, plan: planDeImportacion(filas, aprobadas) });
+    try { await storage.set(Cat.claveCategorias(wsId), JSON.stringify({ aprobadas })); }
+    catch (e) { setAviso({ tipo: "err", texto: "La categoría se aprobó en pantalla pero no se pudo guardar; reintenta." }); }
   }
 
   /* Aplica lo que se vio en la vista previa. Los nuevos nacen por la puerta
@@ -1919,12 +1954,26 @@ export default function App({ onSalir }) {
     let txt = nuevos.length + " productos nuevos · " + actualizados.length + " actualizados";
     if (r.sinCambio) txt += " · " + r.sinCambio + " ya estaban igual";
     if (r.observados) txt += " · " + r.observados + " con algo que revisar";
-    if (r.pendientes) txt += " · " + r.pendientes + " esperando que apruebes su categoría";
     if (r.rechazados) txt += " · " + r.rechazados + " no entraron";
     if (fallos.length) txt += ". " + fallos.length + " no se pudieron guardar (la base no respondió): vuelve a importarlos.";
+
+    /* LO RETENIDO NO SE CIERRA. Antes, aplicar hacía `setPlanImport(null)` y las
+       filas que esperaban aprobación de categoría se descartaban sin traza —el
+       resumen las contaba y ya no existían en ninguna parte—. Ahora el modal
+       SIGUE ABIERTO con lo que falta: el archivo ya se leyó, las filas están en
+       memoria, y quedan a un clic de entrar en cuanto se decida su categoría. */
+    if (r.pendientes) {
+      const restantes = planImport.filas.filter((f) =>
+        plan.pendientes.some((p) => p.linea === planImport.filas.indexOf(f) + 1));
+      setPlanImport({ ...planImport, filas: restantes.length ? restantes : planImport.filas,
+        plan: planDeImportacion(restantes.length ? restantes : planImport.filas, planImport.aprobadas || catAprobadas),
+        aplicando: false });
+      setAviso({ tipo: "err", texto: txt + ". Quedan " + r.pendientes
+        + " esperando que apruebes su categoría — están arriba, no se han perdido." });
+      return;
+    }
     setPlanImport(null);
     setAviso({ tipo: (fallos.length || r.rechazados) ? "err" : "ok", texto: txt + "." });
-    if (r.pendientes) setPanelCat(true);
   }
 
   /* El precio de venta de la fila, tal cual. NO pasa por la calculadora ni se
@@ -4190,15 +4239,39 @@ export default function App({ onSalir }) {
             {Upsert.vistaPrevia(planImport.plan, 20) || "Sin cambios."}
           </pre>
           {planImport.plan.resumen.pendientes > 0 && (
-            <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 8, color: C.text }}
-              className="text-xs p-2.5 mt-3">
-              <b>{planImport.plan.resumen.pendientes} productos esperan que apruebes su categoría.</b> No se pierden:
-              quedan retenidos hasta que decidas. Categorías nuevas que trae el archivo:
-              <ul className="mt-1.5 space-y-0.5">
-                {Upsert.categoriasPropuestas(planImport.plan).slice(0, 12).map((c) => (
-                  <li key={c.categoria}><b>{c.categoria}</b> — {c.cuantos} {c.cuantos === 1 ? "producto" : "productos"} (p. ej. {c.ejemplo})</li>
+            <div style={{ background: C.cyanSoft, border: "2px solid " + C.cyanD, borderRadius: 8, color: C.text }}
+              className="text-xs p-3 mt-3">
+              <div style={{ color: C.navy }} className="font-semibold text-sm mb-1 flex items-center gap-1.5">
+                <AlertTriangle size={15} style={{ color: C.cyanD }} />
+                {planImport.plan.resumen.pendientes} productos esperan que apruebes su categoría
+              </div>
+              <p className="mb-2 leading-relaxed">
+                No se pierden: decídelas aquí y verás cómo entran. Cada una se puede aprobar tal cual,
+                o fundir con una categoría que ya tengas.
+              </p>
+              <div className="space-y-2">
+                {Upsert.categoriasPropuestas(planImport.plan).map((c) => (
+                  <div key={c.categoria} style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 6 }} className="px-2.5 py-2">
+                    <div style={{ color: C.navy }} className="font-semibold">{c.categoria}</div>
+                    <div style={{ color: C.muted }} className="text-[11px] mb-1.5">
+                      {c.cuantos} {c.cuantos === 1 ? "producto" : "productos"} · p. ej. {c.ejemplo}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 items-center">
+                      <button onClick={() => aprobarCategoriaEnImport(c.categoria)}
+                        style={{ background: C.cyan, color: C.sobreCian, border: "none", borderRadius: 6, cursor: "pointer", fontFamily: F.sans }}
+                        className="px-2.5 py-1 text-[11px] font-semibold in-hover">Aprobar «{c.categoria}»</button>
+                      <span style={{ color: C.muted }} className="text-[11px]">o fundir con:</span>
+                      <select defaultValue="" onChange={(e) => { const v = e.target.value; e.target.value = ""; if (v) aprobarCategoriaEnImport(c.categoria, v); }}
+                        style={{ border: "1px solid " + C.line, borderRadius: 6, background: C.white, color: C.text }}
+                        className="px-1.5 py-1 text-[11px] outline-none">
+                        <option value="">una que ya tengo…</option>
+                        {[...new Set(catalogo.map((p) => String(p.categoria || "").trim()).filter(Boolean))]
+                          .sort().map((x) => <option key={x} value={x}>{x}</option>)}
+                      </select>
+                    </div>
+                  </div>
                 ))}
-              </ul>
+              </div>
             </div>
           )}
           <div className="flex gap-2 mt-4 justify-end">
