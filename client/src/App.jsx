@@ -517,6 +517,7 @@ export default function App({ onSalir }) {
   const [colapsadas, setColapsadas] = useState({});
   const CATALOGO_GRANDE = 60;
   const [filtroPendiente, setFiltroPendiente] = useState(null);
+  const [ultimaVisita, setUltimaVisita] = useState(null);   // punto H
   const [editId, setEditId] = useState(null);
   const [editData, setEditData] = useState(null);
   const [delId, setDelId] = useState(null);
@@ -871,6 +872,20 @@ export default function App({ onSalir }) {
       const vb = gb && gb.value ? JSON.parse(gb.value) : null;
       setBitacora(Array.isArray(vb) ? vb : []);
     } catch (e) { setBitacora([]); }
+    /* PUNTO H · la marca de la última visita. Se lee al entrar y se escribe al
+       SALIR del catálogo, no al entrar: escribiéndola al entrar, el panel se
+       vaciaría antes de que nadie llegara a leerlo. */
+    try {
+      const gv = await storage.get(Bitacora.claveUltimaVisita(id));
+      setUltimaVisita(gv && gv.value ? JSON.parse(gv.value).en : null);
+    } catch (e) { setUltimaVisita(null); }
+    /* PUNTO H · la marca de la última visita. Se lee al entrar y se escribe al
+       SALIR del catálogo, no al entrar: escribiéndola al entrar, el panel se
+       vaciaría antes de que nadie llegara a leerlo. */
+    try {
+      const gv = await storage.get(Bitacora.claveUltimaVisita(id));
+      setUltimaVisita(gv && gv.value ? JSON.parse(gv.value).en : null);
+    } catch (e) { setUltimaVisita(null); }
     /* Del estreno solo se lee lo único que no se puede deducir: si lo escondió. */
     try {
       const ge = await storage.get(Estreno.claveEstreno(id));
@@ -1491,6 +1506,11 @@ export default function App({ onSalir }) {
     });
     if (!r.guardado) { setAviso({ tipo: "err", texto: r.motivo }); return; }
     setCatalogo([r.item, ...catalogo]);
+    /* La creación entra en la historia. Va aislada, tras la escritura: el
+       producto ya existe y un fallo aquí no puede desmentirlo. */
+    { const a = Bitacora.anotar({ idInterno: r.item.idInterno, referencia: r.item.referencia, nombre: r.item.nombre,
+        cambios: [{ campo: "creado", de: "", a: r.item.nombre }], origen: "creacion", motivo: "creado en el chat" });
+      if (a.ok) anotarEnBitacora(a.entrada); }
     /* Consumo: el contador de SESION sube con cada producto creado aqui, y la
        cuota del dia se vuelve a preguntar al servidor (no se estima restando). */
     setUsados((n) => n + 1);
@@ -1583,6 +1603,57 @@ export default function App({ onSalir }) {
       console.warn("[INEDIT] El cambio se guardó, pero no quedó en la bitácora:", e && e.message);
       return false;
     }
+  }
+
+  /* PUNTO E · REVERTIR UNA ACCIÓN PUNTUAL DEL HISTORIAL.
+
+     La bitácora ya guardaba el valor anterior de cada campo; exponerlo como
+     botón es lo único que faltaba. Revertir NO borra la entrada original: añade
+     una nueva. Una bitácora que se puede editar no sirve para nada.
+
+     Y no es un atajo: pasa por `Edicion.editar`, así que la revisión y la
+     unicidad de referencia se aplican igual. El historial no es una puerta
+     trasera al catálogo. */
+  async function revertirEntrada(entrada) {
+    if (!Bitacora.esRevertible(entrada)) {
+      setAviso({ tipo: "err", texto: "Esa acción no se puede revertir: crear un producto se deshace desde la papelera, y una exportación no cambió nada." });
+      return;
+    }
+    const actual = catalogo.find((p) => String(p.idInterno) === String(entrada.idInterno));
+    if (!actual) {
+      setAviso({ tipo: "err", texto: "Ese producto ya no está en el catálogo. Si lo mandaste a la papelera, restáuralo antes de revertir." });
+      return;
+    }
+    /* Se avisa si el producto cambió DESPUÉS: revertir esto deshace solo ESTE
+       cambio, no los posteriores, y quien lo pulsa tiene que saberlo. */
+    const posteriores = Bitacora.historialDe(bitacora, entrada.idInterno).filter((e) => e.en > entrada.en).length;
+    const inversos = Bitacora.cambiosInversos(entrada);
+    const cambios = {};
+    for (const c of inversos) cambios[c.campo] = c.a === "" ? null : c.a;
+    const r = Edicion.editar(actual, cambios, { catalogo, validar, avisosDe: advertenciasRef,
+      origen: "sistema", motivo: "revertido desde el historial" + (posteriores ? " (había " + posteriores + " cambios posteriores)" : "") });
+    if (!r.ok) {
+      setAviso({ tipo: "err", texto: r.sinCambio ? "Ese cambio ya estaba deshecho." : "No se puede revertir: " + r.motivo });
+      return;
+    }
+    try {
+      await storage.set(claveProducto(wsId, r.producto.id), JSON.stringify(r.producto));
+      setCatalogo(catalogo.map((p) => (p.id === r.producto.id ? r.producto : p)));
+      await anotarEnBitacora(r.entrada);
+      setAviso({ tipo: "ok", texto: "Revertido: " + r.cambios.map((c) => c.campo).join(", ")
+        + (posteriores ? ". Ojo: este producto tenía " + posteriores + " cambios posteriores, que siguen aplicados." : ".") });
+    } catch (e) { setAviso({ tipo: "err", texto: "No pude revertir." }); }
+  }
+
+  /* La marca se escribe al DEJAR el catálogo, no al entrar. Escribiéndola al
+     entrar, el panel de «qué cambió» se vaciaría en el mismo instante en que
+     alguien fuera a leerlo — y el dato que quiere es justo el de antes. */
+  function marcarVisitaSiSalgo() {
+    if (vista !== "catalogo") return;
+    const en = Date.now();
+    setUltimaVisita(en);
+    storage.set(Bitacora.claveUltimaVisita(wsId), JSON.stringify({ en }))
+      .catch(() => { /* se volverá a ver el mismo resumen: no es grave */ });
   }
 
   function abrirEdicion(p) { setEditId(p.id); setEditData({ ...p }); }
@@ -1870,6 +1941,13 @@ export default function App({ onSalir }) {
       CANTIDAD_INICIAL: Inventario.tieneDato(p.cantidad) ? p.cantidad : "",
       OBSERVACIONES: (p.observaciones || []).map((o) => o.texto).join(" · "),
     }));
+    /* Qué salió y cuándo. Sin esto, «exportar modificado desde…» (punto J) no
+       tiene desde cuándo contar, y el historial no puede decir qué se envió al
+       ERP — que es justo lo que evita que las dos bases se desalineen. */
+    { const a = Bitacora.anotar({ idInterno: "catalogo", nombre: soloFamilia || "todo el catálogo",
+        cambios: [{ campo: "exportado", de: "", a: items.length + " productos" }], origen: "exportacion",
+        motivo: soloFamilia ? "familia " + soloFamilia : "catálogo completo" });
+      if (a.ok) anotarEnBitacora(a.entrada); }
     /* El archivo que SALE no es la plantilla que ENTRA: lleva además la
        referencia ya construida y lo que quedó por revisar. Las dos columnas de
        más no estorban al volver a entrar —el lector ignora lo que no conoce— y
@@ -2853,14 +2931,14 @@ export default function App({ onSalir }) {
               ))}
             </select>
             <nav className="flex gap-1 text-sm ml-1">
-              <TabBtn active={vista === "crear"} onClick={() => setVista("crear")} icon={<MessageSquare size={15} />} label="Crear" />
-              <TabBtn active={vista === "catalogo"} onClick={() => setVista("catalogo")} icon={<Package size={15} />} label={"Catálogo (" + catalogo.length + ")"} />
+              <TabBtn active={vista === "crear"} onClick={() => { marcarVisitaSiSalgo(); setVista("crear"); }} icon={<MessageSquare size={15} />} label="Crear" />
+              <TabBtn active={vista === "catalogo"} onClick={() => { marcarVisitaSiSalgo(); setVista("catalogo"); }} icon={<Package size={15} />} label={"Catálogo (" + catalogo.length + ")"} />
               {/* Segundo consumidor real del motor de planes de la 1b: la
                   pestaña solo existe del plan Profesional en adelante. */}
               {puede(planDe(empresaIdDe(ws)).plan, "calculadora") && (
-                <TabBtn active={vista === "calculadora"} onClick={() => setVista("calculadora")} icon={<Hash size={15} />} label="Calculadora" />
+                <TabBtn active={vista === "calculadora"} onClick={() => { marcarVisitaSiSalgo(); setVista("calculadora"); }} icon={<Hash size={15} />} label="Calculadora" />
               )}
-              <TabBtn active={vista === "negocios"} onClick={() => setVista("negocios")} icon={<Store size={15} />} label="Negocios" />
+              <TabBtn active={vista === "negocios"} onClick={() => { marcarVisitaSiSalgo(); setVista("negocios"); }} icon={<Store size={15} />} label="Negocios" />
             </nav>
             {/* MODO DE USO. En bodega mal iluminada el blanco total deslumbra.
                 Es una condición de trabajo, no un gusto: por eso vive en la
@@ -3430,6 +3508,30 @@ export default function App({ onSalir }) {
               sub={salud === null ? "ejecuta la auditoría" : new Set(audit.hallazgos.map((h) => h.p.id)).size + " productos con hallazgos"} accent={salud !== null && salud < 90} />
           </div>
 
+          {/* PUNTO H · qué cambió desde la última vez. Resumen, no lista: la
+              lista completa ya vive en el Historial. En la primera visita no se
+              muestra nada — un «0 cambios» no informa de nada. */}
+          {(() => {
+            const n = Bitacora.novedadesDesde(bitacora, ultimaVisita);
+            if (!n.hay) return null;
+            const partes = [];
+            if (n.creados) partes.push(n.creados + (n.creados === 1 ? " producto nuevo" : " productos nuevos"));
+            if (n.ediciones) partes.push(n.ediciones + (n.ediciones === 1 ? " cambio" : " cambios"));
+            if (n.exportaciones) partes.push(n.exportaciones + (n.exportaciones === 1 ? " exportación" : " exportaciones"));
+            return (
+              <div style={{ background: C.sup, border: "1px solid " + C.line, borderRadius: 10 }}
+                className="px-3 py-2 mb-3 flex items-center gap-2 flex-wrap">
+                <History size={14} style={{ color: C.cyanD }} className="shrink-0" />
+                <span style={{ color: C.text }} className="text-xs">
+                  Desde la última vez que entraste: <b>{partes.join(" · ")}</b>
+                  {n.productos > 0 && <span style={{ color: C.muted }}> sobre {n.productos} {n.productos === 1 ? "producto" : "productos"}</span>}
+                </span>
+                <button onClick={() => setVerBitacora("todo")}
+                  style={{ background: "none", border: "none", color: C.cyanD, cursor: "pointer", fontFamily: F.sans }}
+                  className="text-xs underline ml-auto in-hover">Ver el historial</button>
+              </div>
+            );
+          })()}
           {/* ESTRENO. Se deduce de los datos, así que desaparece solo cuando ya
               no hace falta y vuelve si alguien deshace un paso. No bloquea nada. */}
           {estreno.visible && (
@@ -3720,7 +3822,7 @@ export default function App({ onSalir }) {
               <p style={{ color: C.text }} className="text-sm max-w-sm font-medium">Empieza el catálogo de {ws.submarca}</p>
               <p className="text-sm max-w-sm">Describe un producto y el asistente le arma el nombre y la referencia. También puedes subir una lista entera.</p>
               <div className="flex gap-2 flex-wrap justify-center">
-                <button onClick={() => setVista("crear")} style={btn(C.cyan, C.sobreCian)} className="px-3 py-2 text-xs font-semibold flex items-center gap-1 in-hover"><MessageSquare size={14} />Crear el primero</button>
+                <button onClick={() => { marcarVisitaSiSalgo(); setVista("crear"); }} style={btn(C.cyan, C.sobreCian)} className="px-3 py-2 text-xs font-semibold flex items-center gap-1 in-hover"><MessageSquare size={14} />Crear el primero</button>
                 <button onClick={() => { setVista("crear"); setLote((p) => ({ ...p, abierto: true })); }} style={btn(C.sup, C.text)} className="px-3 py-2 text-xs font-semibold flex items-center gap-1 in-hover" ><ListPlus size={14} />Subir una lista</button>
               </div>
             </div>
@@ -4638,8 +4740,17 @@ export default function App({ onSalir }) {
                           <span key={i}>{i > 0 && " · "}{c.campo}: «{String(c.de) || "—"}» → «{String(c.a) || "—"}»</span>
                         ))}
                       </div>
-                      <div style={{ color: C.muted }} className="text-[10px] mt-1">
-                        {e.origen}{e.quien && e.quien !== "equipo" ? " · " + e.quien : ""}{e.motivo ? " · " + e.motivo : ""}
+                      <div className="flex items-center justify-between gap-2 mt-1">
+                        <span style={{ color: C.muted }} className="text-[10px]">
+                          {e.origen}{e.quien && e.quien !== "equipo" ? " · " + e.quien : ""}{e.motivo ? " · " + e.motivo : ""}
+                        </span>
+                        {Bitacora.esRevertible(e) && (
+                          <button onClick={() => revertirEntrada(e)} title="Deshacer solo este cambio"
+                            style={{ background: C.sup, color: C.navy, border: "1px solid " + C.line, borderRadius: 6, cursor: "pointer", fontFamily: F.sans }}
+                            className="px-1.5 py-0.5 text-[10px] font-medium shrink-0 flex items-center gap-1 in-hover">
+                            <Undo2 size={11} />Revertir
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
