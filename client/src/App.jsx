@@ -574,6 +574,10 @@ export default function App({ onSalir }) {
   const [masiva, setMasiva] = useState(null);             // { filtro, cambios, plan, motivo } edicion por grupo
   const [planImport, setPlanImport] = useState(null);     // { plan, filas, aplicando } vista previa de la importacion
   const [confirmarPrecio, setConfirmarPrecio] = useState(null); // { prod, plan, registro } precio protegido
+  /* Precio, cantidad y categoría que traía la fila del archivo del producto que
+     se está resolviendo en el chat. Sin esto, resolver una pendiente en el chat
+     tiraba lo que el dueño ya había escrito en su Excel. */
+  const [datosDeFila, setDatosDeFila] = useState(null);
   const [propuestaChat, setPropuestaChat] = useState(null); // { categoria, familia, gemela } en el chat     // pulso de "Guardado ✓" del auto-guardado
   const [uso, setUso] = useState(null);                // { ok, usadas, techo, restantes } | { ok:false }
   const [usados, setUsados] = useState(0);             // productos creados en ESTA sesión
@@ -946,6 +950,10 @@ export default function App({ onSalir }) {
   function nuevaConversacion(w) {
     setChat([{ from: "asistente", text: saludo(w), opciones: [] }]);
     setMessages([]); setProducto(null); setPropuestas([]); setValidacion(null); setInput("");
+    /* Los datos del archivo son de UNA pendiente concreta: empezar otra
+       conversación no puede heredarlos, o el precio de una línea acabaría en
+       el producto de otra. */
+    setDatosDeFila(null);
   }
   function cambiarNegocio(id) {
     const w = workspaces.find((x) => x.id === id); if (!w) return;
@@ -1446,9 +1454,11 @@ export default function App({ onSalir }) {
        porque `validacion` se calculó contra el catálogo viejo y la referencia
        repetida ya no se comprobaba. Un fallo del aprendizaje acababa en un
        producto duplicado. Ahora escribir y aprender no comparten destino. */
+    /* La cantidad del archivo se inyecta ANTES de escribir, igual que en el
+       lote: es un campo del producto, no un ajuste posterior. */
     const r = await guardarProducto({
-      wsId, producto, propuestas,
-      escribir: escribirProducto, aprender: aprenderDe(), avisosDe: advertenciasRef,
+      wsId, producto: datosDeFila ? inyectarCantidadInicial({ ...producto }, datosDeFila) : producto,
+      propuestas, escribir: escribirProducto, aprender: aprenderDe(), avisosDe: advertenciasRef,
     });
     if (!r.guardado) { setAviso({ tipo: "err", texto: r.motivo }); return; }
     setCatalogo([r.item, ...catalogo]);
@@ -1459,13 +1469,30 @@ export default function App({ onSalir }) {
     /* Vía 2: se ofrece calcular el precio SOLO tras un guardado exitoso — no se
        ofrece ponerle precio a algo que no se guardó — y solo si el plan incluye
        la calculadora. El ofrecimiento no escribe nada por su cuenta. */
-    if (puede(planDe(empresaIdDe(ws)).plan, "calculadora")) {
+    /* EL PRECIO DEL ARCHIVO, SI LO TRAÍA. Es el paso que este camino se saltaba:
+       el lote lo aplica y la compuerta también, pero una pendiente resuelta en
+       el chat perdía el PRECIO_VENTA que el dueño ya había escrito en su Excel.
+       Va aislado —el producto ya está guardado— y solo se ofrece la calculadora
+       cuando la fila NO traía precio: ofrecer calcular lo que ya tiene precio es
+       invitar a pisarlo. */
+    let precioDelArchivo = false;
+    if (datosDeFila) {
+      try {
+        const reg = {};
+        await aplicarPrecioDeFila(r.item, datosDeFila, reg, null);
+        precioDelArchivo = reg.estadoPrecio === "importado" || reg.precio > 0;
+      } catch (e) { /* el producto ya está escrito; el precio se puede poner luego */ }
+      setDatosDeFila(null);
+    }
+    if (!precioDelArchivo && puede(planDe(empresaIdDe(ws)).plan, "calculadora")) {
       setOfrecerPrecio({ id: r.item.id, nombre: r.item.nombre, categoria: r.item.categoria });
     }
     /* Fase 6: ofrecer el conteo inicial — SOLO aquí, en el chat interactivo.
        El lote NUNCA pregunta cantidad (lo toma de la columna CANTIDAD_INICIAL).
-       Opcional: si no responde, el producto queda SIN DATO de inventario. */
-    setOfrecerCantidad({ id: r.item.id, nombre: r.item.nombre });
+       Si la fila ya la traía, no se pregunta: el dato ya está. */
+    if (!(datosDeFila && String(datosDeFila.cantidadInicial || "").trim())) {
+      setOfrecerCantidad({ id: r.item.id, nombre: r.item.nombre });
+    }
     setAviso({ tipo: "ok", texto: "Guardado en " + ws.submarca + ": " + r.item.nombre + " (" + r.item.referencia + ")."
       + (r.aprendio ? (r.aprendizajeGuardado
           ? " El negocio aprendió nuevas abreviaturas/sinónimos."
@@ -2609,8 +2636,26 @@ export default function App({ onSalir }) {
     setAviso({ tipo: "ok", texto: grupo.items.length + " líneas quedaron listas con esa respuesta. Pulsa «Procesar con la IA» para enviarlas." });
   }
 
-  function resolverPendiente(p) {
+  /* Resolver una pendiente EN EL CHAT era el tercer camino, y el único que se
+     saltaba el precio y la cantidad del archivo.
+
+     El lote los aplica (`aplicarPrecioDeFila` tras guardar) y la compuerta de
+     categorías también —se corrigió en su día—, pero al mandar la pendiente al
+     chat el producto entraba por `confirmar()`, que no sabe nada de
+     `datosFila`. Resultado: una línea que traía PRECIO_VENTA y CANTIDAD_INICIAL
+     en el Excel los perdía por el simple hecho de haber necesitado una
+     pregunta. Es el mismo patrón del panel vacío: dos caminos que hacen lo
+     mismo y uno se salta un paso. */
+  async function resolverPendiente(p) {
     setVista("crear");
+    /* Los datos del archivo viajan con la pendiente hasta el chat. Se leen del
+       estado persistido, que es donde `datosFila` sobrevive a la recarga. */
+    try {
+      const g = await storage.get(Lote.claveEstado(wsId));
+      const est = g && g.value ? JSON.parse(g.value) : null;
+      const dat = est && (est.datosFila || [])[p.i];
+      setDatosDeFila(dat || null);
+    } catch (e) { setDatosDeFila(null); }
     setLote((prev) => ({ ...prev, abierto: false, resultados: { ...prev.resultados, pendientes: prev.resultados.pendientes.filter((x) => x !== p) } }));
     setChat([{ from: "asistente", text: saludo(ws), opciones: [] },
       { from: "usuario", text: p.linea },
