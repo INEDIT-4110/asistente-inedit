@@ -47,3 +47,45 @@
 - **Baterías (`npm test`) — once:** validador 42 · paridad 42 · calculadora 32 · clasificación 39 · papelera 18 · inventario 23 · importación 56 · identidad 25 · modelos 20 · límites 30 · categorías 30. Cada módulo `lib/` nuevo estrena la suya.
 - **Skills (2):** `verificacion-pre-merge`, `clasificacion-inedit`. Deliberadamente pocas — el aprendizaje por fase va al Registro, no a skills nuevas. *(Nota de juicio, no de medición: el objetivo "8–12" de CLAUDE.md sigue sin alcanzarse porque pocas cosas cumplen el criterio estricto de creación; no se inventan skills para llenar el rango. Claude Code no expone conteos de disparo, así que esto es estimación.)*
 - **Comandos (4):** `/diagnostico`, `/verificar`, `/pr-borrador`, `/mantenimiento-proyecto`.
+
+---
+
+## 2026-08-04 · Ronda de bugs de uso real — estado al agotar contexto
+
+**Rama `dev` en `df7435a`. Producción: 826 productos. 21 baterías, 930 ✓ / 0 ✗.**
+Plan de Fase 8 v2 **aprobado** (incluido el punto L de navegación, en la primera
+tanda junto a I y K). Nada tocado en `main`.
+
+### Cerrado y verificado
+
+| # | Bug | Causa raíz | Estado |
+|---|---|---|---|
+| 1 | Panel de aprobación vacío con «33 esperando» | Dos colas distintas: el contador leía `plan.resumen.pendientes`, el panel `lote.resultados.pendientes`. Y al aplicar, las 33 filas se descartaban sin traza | Arreglado: se decide en la vista previa, sin segunda cola. Verificado en interfaz |
+| 2 | Referencias con fracción | El caso reportado estaba bien; el bug eran 82 referencias con guion, pegadas o doble barra | 82 reparadas en producción, derivando la forma del nombre |
+| 3 | ¿Guion o guion bajo? | No era cambio de criterio: RULE_BASE enseñaba la regla con ejemplos **pegados** (`2"1/2`) y los nombres reales vienen con espacio | Regla reescrita con las dos caras y todas las formas de entrada |
+| 4 | Misma palabra, tres abreviaturas | `abreviaturasFijadas` dejaba de reforzar una palabra en cuanto había dos formas → un desliz se volvía permanente. Y el tope de 40 cortaba por posición | Cuenta usos y refuerza la mayoritaria (2/3); tope 200 por frecuencia. 13 tejas unificadas, 3 duplicados a papelera, `TRASPARENTE`→`TRANSPARENTE` |
+| 5 | Tanda 26 → reportó 36 | Las pendientes heredadas se contaban contra un total que solo cuenta las líneas de esta tanda. Estado real: `lineas: 6`, `pendientes: 25` | Se informan aparte. **No se creó un cuadre nuevo**: `cuadreDelReporte` ya existía |
+| 6 | «Resolver varias» pierde precio/cantidad | Reenvía como texto plano; `datosFila` se reconstruía desde un texto sin columnas | El dato viaja **por línea**, no por posición. 12 casos de batería |
+| 7 | No se podía sacar de la cola | Ignorar no servía: la cola se arrastra, así que volvía cada tanda | Botón «Sacar»; pasa a `excluidas` con motivo, sigue en el reporte |
+| 8 | Aviso de categoría invisible | Píldora cian entre píldoras cian | Rojo de marca, dice que hay productos esperando, latido lento, respeta `prefers-reduced-motion` |
+
+### NO empezado — sin nada a medias
+
+- **Bug 9** — precios que no se guardaron en la importación de IA. *Pista del
+  ciclo:* mismo patrón que el bug 1 (un camino que se salta un paso que el otro
+  sí corre). Mirar `aplicarPrecioDeFila` frente a lo que hace `resolverGrupoCategoria`.
+- **Bug 10** — verificación de similares también en carga masiva. Es el punto G
+  del plan; confirmar que corre en import, no solo en creación interactiva.
+- **Revisión de seguridad completa** — incluida la cobertura del límite de
+  peticiones sobre las rutas nuevas (resolución de categorías en la vista previa,
+  `descartarPendiente`).
+- **Fase 8 entera** — orden aprobado: I, K, L → E, H → A, B → F, J → G → C, D.
+
+### Para quien retome
+
+Los scripts de medición y reparación contra producción quedaron en el
+scratchpad de la sesión (`repararMixtos.mjs`, `seguridadYHumo.cjs`,
+`verificarProd.mjs`, `servidorUI.cjs`). El patrón que funcionó en los ocho bugs:
+**medir contra producción antes de tocar, distinguir lo que ya estaba roto de lo
+que rompería el arreglo, y comprobar que la corrección no crea el problema que
+viene a resolver.**
