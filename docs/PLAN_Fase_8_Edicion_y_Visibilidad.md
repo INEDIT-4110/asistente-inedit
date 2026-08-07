@@ -321,3 +321,116 @@ los que extienden módulos existentes amplían la suya. **Las 21 baterías actua
 (897 ✓) siguen en verde antes de cualquier push**, y los tres puntos que tocan
 datos —E revertir, F replicado, J export parcial— se prueban contra el catálogo
 real de 737 antes de tocar producción.
+
+---
+---
+
+# Actualización · lo que cambió tras el ciclo de bugs de uso real
+
+> Añadido después de que Sebastián usara la app de verdad y aparecieran diez
+> bugs. **Esta sección manda sobre lo escrito arriba** donde se contradigan.
+
+## Tus ajustes, incorporados
+
+### A · El precio, editable como un campo más
+El formulario de edición manual gana **PRECIO_VENTA como campo normal**. La
+calculadora deja de ser el único camino: es para **recalcular con margen**, no
+para corregir un número que ya está decidido.
+
+Cuidado con una cosa: `precioFijado.js` distingue de dónde salió cada precio, y
+un precio escrito a mano **debe nacer protegido** (`origen: "dueño"`) — si no, la
+siguiente recalculada se lo lleva por delante. La función ya existe
+(`registroDelDueno`); solo hay que llamarla desde el formulario.
+
+### A-bis · Actualización masiva de precio
+Función aparte, para cuando un proveedor sube costos. Reutiliza el patrón del
+bloque 6 —planear, firmar, aplicar, bitácora— con dos modos:
+
+- **por porcentaje**: «sube 8% todo lo de la familia X»
+- **por valor fijo**: «pon 12.400 a estos productos»
+
+**Y aquí se cruza con el bloque 9:** si entre los seleccionados hay precios
+puestos por el dueño, se listan aparte y se confirman uno a uno, no en bloque.
+Subir un 8% a 200 productos es rutina; pisar 12 precios negociados sin decirlo
+es lo que el bloque 9 vino a impedir.
+
+### Calculadora · el nombre arriba
+El producto que se está editando va en la **cabecera del modal**, no al pie.
+
+### C · Ayuda en el momento, no solo en una pantalla aparte
+«Cambiar un grupo», «Historial», «Importar estructurado» y «Auditar» llevan una
+línea corta debajo del botón que dice qué hacen. La guía permanente se queda,
+pero **nadie va a buscar ayuda para algo que no sabe que existe**.
+
+## Lo que el ciclo de bugs enseñó, y cambia cómo construir lo demás
+
+### 1 · Una función nueva sin su fuente única es una fuente que se desincroniza
+El bug crítico —«33 esperando» con el panel vacío— no fue un error de cálculo:
+fue que el contador leía una fuente y el panel otra. La cura no fue
+sincronizarlas, fue **eliminar la segunda**.
+
+**Aplicado al plan:** los puntos **E** (historial), **F** (recién creados),
+**H** (qué cambió) y **I** (sin precio) son todos *vistas sobre datos que ya
+existen*. Ninguno debe guardar su propio estado derivado. Si una vista necesita
+un dato que no está, se añade **al dato**, no a una lista paralela.
+
+### 2 · Lo retenido no se cierra
+Al aplicar, las 33 filas se descartaban sin traza. **Regla nueva:** ninguna
+pantalla que retenga trabajo puede cerrarse perdiéndolo. Aplica al punto **B**
+(hallazgos sin corregir) y al **G** (parecidos sin decidir).
+
+### 3 · Un desliz no puede apagar la regla
+`abreviaturasFijadas` dejaba de reforzar una palabra en cuanto había dos formas
+—por no elegir por el dueño—, y eso convertía un desliz en permanente: toda la
+tanda seguía divergiendo. Con 29 usos de `LE` y 1 de `LC` no hay dos criterios,
+hay uno y un error.
+
+**Aplicado al punto G (parecidos):** el umbral no debe apagarse cuando hay ruido.
+Y al **D**: un parámetro mal puesto una vez no debe volverse el valor de
+referencia.
+
+### 4 · El ejemplo enseña más que la regla
+RULE_BASE decía la regla correcta del número mixto, pero sus dos ejemplos eran
+`2"1/2` **pegados**, y los nombres reales vienen con espacio: solo acertaba en 8
+de 83 casos.
+
+**Aplicado a todo el plan:** cada regla nueva que se le enseñe al asistente lleva
+ejemplos de **las formas de entrada reales**, no de la forma ideal. Y donde haya
+regla nueva, hay que medir contra los 826 antes de darla por buena.
+
+### 5 · Medir antes de reparar, siempre
+El caso reportado (`TAPÓN ROSCADO PAVCO 1/2`) estaba **correcto**; el bug real
+eran otras 82 referencias que nadie había mirado. Si hubiera «arreglado» lo
+reportado, habría tocado lo que funcionaba y dejado lo roto.
+
+**Regla:** ningún punto del plan que toque datos se construye sin medir primero
+el alcance real contra producción.
+
+### 6 · El orden de las reparaciones importa
+Corregir las tejas antes de sacar los duplicados habría hecho que dos productos
+aterrizaran en la misma referencia — arreglar una cosa creando otra. **Toda
+reparación masiva comprueba, antes de escribir, que su resultado no colisiona**;
+y distingue lo que ya estaba roto de lo que rompería ella.
+
+## Sobre la navegación del catálogo — mi lectura
+
+**Sí vale la pena, y va antes que construir más.** Tres razones con dato:
+
+1. **826 productos en una lista plana.** Las estadísticas dicen 13 familias y 42
+   categorías, pero la lista no usa esa jerarquía para navegar: hay que
+   desplazarse.
+2. **Ya construimos funciones que nadie encontraría.** «Cambiar un grupo»,
+   «Historial» y el filtro de observaciones existen y están enterrados en una
+   barra de herramientas. El punto C nació de eso.
+3. **Los bugs de hoy se veían a simple vista** —tejas con tres abreviaturas, una
+   al lado de otra— y nadie los vio hasta importar de nuevo. Un catálogo
+   navegable por familia y categoría **es también una herramienta de auditoría**.
+
+**Mi recomendación:** meterlo como punto **L**, y ponerlo **junto a I y K en la
+primera tanda** — las tres son sobre datos ya cargados, sin módulo nuevo. En
+concreto: familias colapsables con su conteo, categorías dentro, y los productos
+solo al abrir una categoría. Es el árbol que el estándar ya define; hoy la
+pantalla no lo aprovecha.
+
+**Lo que NO recomiendo:** rediseñar la ficha de producto ni el chat. El problema
+medido es de *navegación entre muchos*, no de cómo se ve uno.
