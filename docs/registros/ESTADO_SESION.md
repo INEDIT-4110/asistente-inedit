@@ -89,3 +89,62 @@ scratchpad de la sesión (`repararMixtos.mjs`, `seguridadYHumo.cjs`,
 **medir contra producción antes de tocar, distinguir lo que ya estaba roto de lo
 que rompería el arreglo, y comprobar que la corrección no crea el problema que
 viene a resolver.**
+
+---
+
+## 2026-08-04 (cont.) · Bugs cerrados y Fase 8 empezada
+
+**Rama `dev`. 22 baterías, 981 ✓ / 0 ✗. `main` sin tocar.**
+
+### Los diez bugs, cerrados
+
+Los ocho de la tanda anterior más:
+
+- **9 · Precio perdido al resolver una pendiente en el chat.** Comparé
+  `aplicarPrecioDeFila` contra `resolverGrupoCategoria` como estaba previsto: los
+  **dos lo aplican bien**. El que faltaba era un tercero — `resolverPendiente`
+  manda la pendiente al chat y `confirmar()` no conocía `datosFila`. Ahora los
+  datos viajan con la pendiente; la cantidad se inyecta antes de escribir y el
+  precio se aplica después. Y no se ofrece calculadora ni conteo si la fila ya
+  traía el dato.
+- **10 · Parecidos en carga masiva.** Es el punto G, así que el módulo se
+  construyó una vez y se conectó a las dos puertas.
+
+### Revisión de seguridad — completa
+
+Cinco sistemas confirmados contra el bundle desplegado. **Las dos rutas nuevas de
+hoy no son endpoints nuevos**: ambas escriben por `/api/kv`, así que heredan
+`requireSession` y `limitar("escritura")`. Verificado en vivo — 401 sin sesión
+las dos, y las dos vuelven con `X-Limite-Restantes`. Claves fuera de git y del
+código.
+
+### Fase 8 — hecho
+
+| Punto | Estado |
+|---|---|
+| **I** · «Por completar» | Barra de filtros con conteo (sin precio / por revisar / sin marca). Las píldoras en cero no se pintan |
+| **K** · Papelera por vencer | Aviso a ≤3 días con enlace directo |
+| **L** · Navegación | **Corregí mi propia lectura del plan:** el catálogo YA era colapsable; lo que no hacía era usarlo (`colapsadas` arrancaba vacío). Ahora entra colapsado por familia si pasa de 60 productos, con «Abrir/Cerrar todo». Y buscar o filtrar **ignora el colapso** — sin eso, buscar sobre un catálogo cerrado no enseñaba nada |
+| **E** · Historial accionable | Creaciones y exportaciones ya se registran. Botón «Revertir» que pasa por `Edicion.editar`, avisa de cambios posteriores, pide restaurar si está en papelera, y **añade** entrada en vez de borrar la original. Crear y exportar no son revertibles |
+| **H** · Qué cambió | Resumen al abrir. La marca se escribe al **salir**, no al entrar |
+| **A** (parcial) | Precio editable como campo del formulario, **nace protegido**. Nombre del producto arriba en la calculadora |
+
+**Calibración de G, con dato:** contra los 826 reales, el umbral 0,75 avisa en el
+**22%** — no en el <5% que yo había supuesto en el plan. Pero al mirar *qué*
+avisa no es ruido: son pares reales con marca / sin marca (`LLANA LISA 11"
+ALUMINIO` y `LLANA LISA TRUPER 11" ALUMINIO`). El catálogo ya tiene ~186
+productos con posible gemelo. Se fijó en 0,75 porque el caso que lo destapó
+puntúa exactamente eso.
+
+### Falta de Fase 8
+
+- **A** (resto): «Editar con el asistente» por ID + antes/después obligatorio en
+  los dos caminos + actualización masiva de precio (cruzada con el bloque 9)
+- **B**: hallazgos de auditoría accionables
+- **F**: productos recién creados / replicado en el ERP
+- **J**: exportar «modificado desde…» — **ya tiene de dónde**: las exportaciones
+  se registran desde este commit
+- **C**: guía permanente + ayuda junto a los botones
+- **D**: explicación de los parámetros
+
+Nada a medias: cada punto hecho está construido, probado y en el bundle.

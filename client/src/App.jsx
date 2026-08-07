@@ -1663,15 +1663,40 @@ export default function App({ onSalir }) {
     /* Lo que el formulario propone, campo a campo. `Edicion.editar` decide qué
        cambió de verdad, revisa la colisión y arma la entrada de bitácora; aquí
        solo se limpia lo que esta puerta sabe limpiar. */
-    const propuesta = { ...editData, enlace: urlSegura(editData.enlace), nombre: limpiarNombre(editData.nombre) };
+    /* `__precio` es del formulario, no del producto: vive en su propia clave. */
+    const { __precio, ...datosProducto } = editData;
+    const propuesta = { ...datosProducto, enlace: urlSegura(editData.enlace), nombre: limpiarNombre(editData.nombre) };
     const cambios = {};
     for (const c of Edicion.EDITABLES) if (propuesta[c] !== undefined) cambios[c] = propuesta[c] === "" ? null : propuesta[c];
+
+    /* El precio va por su propia clave, no dentro del producto (ver precio.js),
+       así que se guarda aparte y ANTES: si falla, no se ha tocado el producto.
+       Nace protegido para que una recalculada posterior pregunte en vez de
+       pisarlo. */
+    if (editData.__precio !== undefined) {
+      const antes = String((precios[actual.id] && precios[actual.id].precioFinal) || "");
+      const ahora = String(editData.__precio || "").trim();
+      if (ahora !== antes) {
+        const pv = Precio.parsearMonto(ahora);
+        if (!ahora) { setAviso({ tipo: "err", texto: "Para quitar el precio, usa la papelera del producto: dejarlo en blanco no lo borra." }); return; }
+        if (!pv.ok || pv.vacio || !(pv.valor > 0)) { setAviso({ tipo: "err", texto: "Ese precio no es un número mayor que cero." }); return; }
+        const reg = PrecioFijado.registroDelDueno({ idProducto: actual.id, precio: pv.valor, motivo: "editado a mano" });
+        if (!reg.ok) { setAviso({ tipo: "err", texto: reg.motivo }); return; }
+        try {
+          await escribirProducto(Precio.clavePrecio(wsId, actual.id), JSON.stringify(reg.registro));
+          setPrecios((p) => ({ ...p, [actual.id]: reg.registro }));
+          const a = Bitacora.anotar({ idInterno: actual.idInterno, referencia: actual.referencia, nombre: actual.nombre,
+            cambios: [{ campo: "precio", de: antes, a: String(pv.valor) }], origen: "edicion-manual", motivo: "precio editado a mano" });
+          if (a.ok) await anotarEnBitacora(a.entrada);
+        } catch (e) { setAviso({ tipo: "err", texto: "No pude guardar el precio." }); return; }
+      }
+    }
 
     const r = Edicion.editar(actual, cambios, {
       catalogo, validar, avisosDe: advertenciasRef, origen: "edicion-manual",
     });
     if (!r.ok) {
-      if (r.sinCambio) { setEditId(null); setEditData(null); setAviso({ tipo: "ok", texto: "No había nada que cambiar." }); return; }
+      if (r.sinCambio) { setEditId(null); setEditData(null); setAviso({ tipo: "ok", texto: "Listo." }); return; }
       setAviso({ tipo: "err", texto: "No se puede guardar: " + r.motivo });
       return;
     }
@@ -3893,6 +3918,16 @@ export default function App({ onSalir }) {
                                     <EditField label="Marca" val={editData.marca || ""} onCh={(v) => setEditData({ ...editData, marca: v })} />
                                     <EditField label="Modelo" val={editData.modelo || ""} onCh={(v) => setEditData({ ...editData, modelo: v })} />
                                     <EditField label="Código de barras" val={editData.codigoBarras || ""} onCh={(v) => setEditData({ ...editData, codigoBarras: v })} mono />
+                                    {/* EL PRECIO, COMO UN CAMPO MÁS. La calculadora es para
+                                        RECALCULAR con margen; corregir un número que ya está
+                                        decidido no debería obligar a pasar por ella.
+                                        Nace PROTEGIDO (`registroDelDueno`): si no, la siguiente
+                                        recalculada se lo lleva por delante — que es justo lo que
+                                        el bloque 9 vino a impedir. */}
+                                    <EditField label="Precio de venta" mono
+                                      val={editData.__precio !== undefined ? editData.__precio
+                                        : String((precios[editData.id] && precios[editData.id].precioFinal) || "")}
+                                      onCh={(v) => setEditData({ ...editData, __precio: v })} />
                                     <div><div style={{ color: C.muted }} className="text-xs mb-1">Identidad</div>
                                       <select value={editData.nivel} onChange={(e) => setEditData({ ...editData, nivel: Number(e.target.value) })}
                                         style={{ border: "1px solid " + C.line, borderRadius: 6, fontFamily: F.sans }} className="px-2 py-1 text-sm outline-none w-full">
@@ -4018,6 +4053,21 @@ export default function App({ onSalir }) {
           <div className="p-4 grid gap-4" style={{ gridTemplateColumns: narrow ? "1fr" : "minmax(0,1fr) minmax(0,1.2fr)" }}>
             <div style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 12 }} className="p-4">
               <h2 style={{ color: C.navy }} className="font-bold flex items-center gap-2 mb-1"><Hash size={18} />Calculadora de precio</h2>
+              {/* EL PRODUCTO, ARRIBA. Estaba al pie, en el botón de guardar: se
+                  llenaban seis campos sin ver para cuál. */}
+              {ofrecerPrecio && (
+                <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 8 }} className="px-3 py-2 mb-2">
+                  <Lbl>Calculando el precio de</Lbl>
+                  <div style={{ color: C.navy }} className="text-sm font-semibold">{ofrecerPrecio.nombre}</div>
+                  {ofrecerPrecio.categoria && <div style={{ color: C.muted }} className="text-[11px]">{ofrecerPrecio.categoria}</div>}
+                  {precios[ofrecerPrecio.id] && (
+                    <div style={{ color: C.muted }} className="text-[11px] mt-0.5">
+                      Ahora vale $ {Number(precios[ofrecerPrecio.id].precioFinal).toLocaleString("es-CO")}
+                      {PrecioFijado.esProtegido(precios[ofrecerPrecio.id]) ? " · lo pusiste tú, se te preguntará antes de cambiarlo" : ""}
+                    </div>
+                  )}
+                </div>
+              )}
               <p style={{ color: C.muted }} className="text-xs mb-3">Escribe las cifras como las escribes normalmente: <b>7.500</b>, <b>$7.500</b> o <b>7500</b>. Los porcentajes, como <b>30</b> o <b>30%</b>.</p>
 
               <Campo label="Categoría (opcional: precarga sus parámetros)">
