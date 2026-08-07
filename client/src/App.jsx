@@ -508,7 +508,15 @@ export default function App({ onSalir }) {
   const [aprendizaje, setAprendizaje] = useState({ dict: {}, sin: {} });
   const [aviso, setAviso] = useState(null);
   const [narrow, setNarrow] = useState(false);
+  /* PUNTO L. El catálogo YA era colapsable —familias y categorías, con su
+     conteo—; lo que no hacía era usarlo: arrancaba TODO expandido, así que
+     abrirlo con 826 productos pintaba 826 filas de golpe. Eso es lo que lo
+     volvía agotador, no la falta de jerarquía.
+     Con un catálogo pequeño se sigue viendo entero: colapsar 12 productos sería
+     esconder lo que cabe en pantalla. */
   const [colapsadas, setColapsadas] = useState({});
+  const CATALOGO_GRANDE = 60;
+  const [filtroPendiente, setFiltroPendiente] = useState(null);
   const [editId, setEditId] = useState(null);
   const [editData, setEditData] = useState(null);
   const [delId, setDelId] = useState(null);
@@ -764,6 +772,13 @@ export default function App({ onSalir }) {
          Va aislada y sin `await`: el catálogo ya está en pantalla y su fallo no
          puede quitarlo. */
       migrarIds(id, items, vigente);
+      /* Se colapsa por FAMILIA al entrar: se ve el mapa del catálogo —cuántas
+         familias, cuántos productos en cada una— y se abre la que interesa. */
+      if (items.length > CATALOGO_GRANDE) {
+        const cerradas = {};
+        for (const f of new Set(items.map((p) => (p.familia || "SIN FAMILIA").toUpperCase()))) cerradas["F:" + f] = true;
+        setColapsadas(cerradas);
+      } else setColapsadas({});
     } catch (e) { if (vigente()) setCatalogo([]); }
     if (!vigente()) return;
     const ap = { dict: {}, sin: {} };
@@ -2683,7 +2698,21 @@ export default function App({ onSalir }) {
   function onKey(e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); enviar(); } }
   const ejemplos = EJEMPLOS[wsId] || EJEMPLOS_GENERICOS;
   const ultimoIdx = chat.length - 1;
-  const catFiltrado = filtrarCatalogo(catalogo, busqueda);
+  /* PUNTO I · «por completar»: lo que falta, de un vistazo y accionable. Hoy
+     hay que SABER que existen 336 productos sin precio para ir a buscarlos.
+     Es un filtro sobre datos ya cargados: ni módulo nuevo ni consulta nueva. */
+  const PENDIENTES_DE = {
+    "sin-precio": { etiqueta: "Sin precio", filtro: (p) => !precios[p.id] },
+    "por-revisar": { etiqueta: "Con algo que revisar", filtro: (p) => (p.observaciones || []).length > 0 },
+    "sin-marca": { etiqueta: "Sin marca", filtro: (p) => !String(p.marca || "").trim() },
+  };
+  const conteoPendientes = Object.fromEntries(
+    Object.entries(PENDIENTES_DE).map(([k, v]) => [k, catalogo.filter(v.filtro).length]));
+  const catFiltrado = (() => {
+    const base = filtrarCatalogo(catalogo, busqueda);
+    const f = PENDIENTES_DE[filtroPendiente];
+    return f ? base.filter(f.filtro) : base;
+  })();
   const grupos = agrupar(catFiltrado);
   const familias = agrupar(catalogo).map((g) => g.familia);
   const nCategorias = new Set(catalogo.map((p) => (p.categoria || "").toUpperCase()).filter(Boolean)).size;
@@ -3430,6 +3459,12 @@ export default function App({ onSalir }) {
               <ToolBtn onClick={() => exportar(null)} icon={<Download size={14} />} label="Exportar todo" />
               <ToolBtn onClick={() => setVerBitacora("todo")} icon={<History size={14} />} label="Historial" />
               <ToolBtn onClick={abrirMasiva} icon={<Layers size={14} />} label="Cambiar un grupo" />
+              <ToolBtn onClick={() => {
+                const todas = {};
+                for (const g of grupos) todas["F:" + g.familia] = true;
+                setColapsadas(Object.keys(colapsadas).some((k) => colapsadas[k]) ? {} : todas);
+              }} icon={<ChevronDown size={14} />}
+                label={Object.keys(colapsadas).some((k) => colapsadas[k]) ? "Abrir todo" : "Cerrar todo"} />
               <select value={expFam} onChange={(e) => { const f = e.target.value; setExpFam(""); if (f) exportar(f); }}
                 style={{ border: "1px solid " + C.line, borderRadius: 8, background: C.white, color: C.navy, fontFamily: F.sans }} className="px-2 py-1.5 text-xs outline-none">
                 <option value="">Exportar por familia…</option>
@@ -3460,6 +3495,58 @@ export default function App({ onSalir }) {
               {busqueda && <span style={{ color: C.muted, fontFamily: F.mono }} className="text-xs">{catFiltrado.length} resultado{catFiltrado.length !== 1 ? "s" : ""}</span>}
             </div>
           )}
+          {/* PUNTO I · lo que falta por completar, visible sin tener que saberlo.
+              Cada píldora es un filtro; se apagan solas si no hay nada que
+              mostrar, porque un contador en cero es ruido. */}
+          {catalogo.length > 0 && (
+            <div className="mb-3 flex items-center gap-1.5 flex-wrap">
+              <span style={{ color: C.muted, fontFamily: F.mono, letterSpacing: "0.08em" }} className="text-[10px] uppercase">Por completar</span>
+              {Object.entries(PENDIENTES_DE).map(([clave, def]) => {
+                const n = conteoPendientes[clave];
+                if (!n) return null;
+                const activo = filtroPendiente === clave;
+                return (
+                  <button key={clave} onClick={() => setFiltroPendiente(activo ? null : clave)}
+                    style={{ background: activo ? C.cyan : C.sup, color: activo ? C.sobreCian : C.text,
+                      border: "1px solid " + (activo ? C.cyan : C.line), borderRadius: 999, cursor: "pointer", fontFamily: F.sans }}
+                    className="px-2.5 py-1 text-xs font-medium in-hover">
+                    {def.etiqueta} <span style={{ fontFamily: F.mono }}>({n})</span>
+                  </button>
+                );
+              })}
+              {filtroPendiente && (
+                <button onClick={() => setFiltroPendiente(null)}
+                  style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }}
+                  className="text-xs underline in-hover">quitar el filtro</button>
+              )}
+            </div>
+          )}
+          {/* PUNTO K · lo que está por vencer en la papelera. Se auto-purga a los
+              15 días y hasta hoy nada lo decía: quien no entrara a mirar perdía
+              lo que hubiera mandado allí sin querer. */}
+          {(() => {
+            const porVencer = papelera.filter((t) => Papelera.diasRestantes(t.borradoEn) <= 3);
+            if (!porVencer.length) return null;
+            const dias = Math.min(...porVencer.map((t) => Papelera.diasRestantes(t.borradoEn)));
+            return (
+              <div style={{ background: C.cyanSoft, border: "1px solid " + C.red, borderRadius: 10 }}
+                className="px-3 py-2 mb-3 flex items-start gap-2">
+                <AlertTriangle size={15} style={{ color: C.red }} className="mt-0.5 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div style={{ color: C.navy }} className="text-sm font-semibold">
+                    {porVencer.length} {porVencer.length === 1 ? "producto se borra" : "productos se borran"} para siempre
+                    {dias <= 0 ? " hoy" : dias === 1 ? " mañana" : " en " + dias + " días"}
+                  </div>
+                  <div style={{ color: C.text }} className="text-xs mt-0.5">
+                    Están en la papelera y ya cumplieron sus 15 días. Si alguno no debía irse, restáuralo antes.
+                  </div>
+                </div>
+                <button onClick={() => setVerPapelera(true)}
+                  style={{ background: C.red, color: "#FFFFFF", border: "none", borderRadius: 8, cursor: "pointer", fontFamily: F.sans }}
+                  className="px-2.5 py-1 text-xs font-semibold shrink-0 in-hover">Ver la papelera</button>
+              </div>
+            );
+          })()}
 
           {/* Panel de AUDITORÍA (v6) */}
           {audit && auditAbierta && (
@@ -3667,7 +3754,13 @@ export default function App({ onSalir }) {
                 );
               })()}
               {grupos.map((g) => {
-                const fk = "F:" + g.familia; const fCol = colapsadas[fk];
+                /* BUSCAR TIENE QUE MOSTRAR. Con las familias cerradas al entrar,
+                   una búsqueda sobre el catálogo colapsado no enseñaba nada: el
+                   resultado estaba dentro de una familia cerrada. Mientras haya
+                   búsqueda o filtro activo se ignora el colapso — es justo el
+                   momento en que el dueño quiere ver, no navegar. */
+                const enfocado = !!busqueda.trim() || !!filtroPendiente;
+                const fk = "F:" + g.familia; const fCol = !enfocado && colapsadas[fk];
                 return (
                   <div key={g.familia} style={{ border: "1px solid " + C.line, borderRadius: 12, overflow: "hidden", background: C.white }}>
                     <button onClick={() => setColapsadas((s) => ({ ...s, [fk]: !s[fk] }))}
@@ -3677,7 +3770,7 @@ export default function App({ onSalir }) {
                       <span className="opacity-70 font-normal ml-1" style={{ fontFamily: F.mono }}>({g.categorias.reduce((a, c) => a + c.productos.length, 0)})</span>
                     </button>
                     {!fCol && g.categorias.map((c) => {
-                      const ck = fk + ":C:" + c.categoria; const cCol = colapsadas[ck];
+                      const ck = fk + ":C:" + c.categoria; const cCol = !enfocado && colapsadas[ck];
                       return (
                         <div key={c.categoria}>
                           <button onClick={() => setColapsadas((s) => ({ ...s, [ck]: !s[ck] }))}
