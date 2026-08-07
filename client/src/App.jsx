@@ -1656,6 +1656,18 @@ export default function App({ onSalir }) {
       .catch(() => { /* se volverá a ver el mismo resumen: no es grave */ });
   }
 
+  /* PUNTO F · marcar que un producto ya está en el ERP. Se pone la FECHA, no un
+     sí/no: con la fecha, un producto que se edite después vuelve a aparecer como
+     pendiente solo. Un booleano diría «ya está» de algo que cambió. */
+  async function marcarReplicado(p, replicado) {
+    const item = { ...p };
+    if (replicado) item.replicadoEn = Date.now(); else delete item.replicadoEn;
+    try {
+      await storage.set(claveProducto(wsId, item.id), JSON.stringify(item));
+      setCatalogo(catalogo.map((x) => (x.id === item.id ? item : x)));
+    } catch (e) { setAviso({ tipo: "err", texto: "No pude marcarlo." }); }
+  }
+
   function abrirEdicion(p) { setEditId(p.id); setEditData({ ...p }); }
   async function guardarEdicion() {
     const actual = catalogo.find((p) => p.id === editId);
@@ -1949,9 +1961,18 @@ export default function App({ onSalir }) {
   }
   /* Exportar devuelve el ID de cada producto. Sin él, el archivo que sale no
      sirve para volver a entrar: cada fila se leería como un producto nuevo. */
-  function exportar(soloFamilia) {
+  function exportar(soloFamilia, desde) {
     let items = catalogo;
     if (soloFamilia) items = catalogo.filter((p) => (p.familia || "SIN FAMILIA").toUpperCase() === soloFamilia);
+    /* PUNTO J · «modificado desde…». Reconciliar con el ERP no debería obligar a
+       comparar 826 filas cada vez que cambia una. Solo funciona porque la
+       columna ID viaja en el export: un archivo parcial reimportado encuentra
+       su producto en vez de crear duplicados. */
+    if (Number.isFinite(desde)) items = items.filter((p) => Number(p.guardadoEn || 0) > desde);
+    if (Number.isFinite(desde) && !items.length) {
+      setAviso({ tipo: "ok", texto: "No hay productos modificados desde esa fecha: no hay nada que reconciliar." });
+      return;
+    }
     if (!items.length) { setAviso({ tipo: "err", texto: "No hay productos para exportar." }); return; }
     /* Fase 6: la columna Cantidad distingue SIN DATO (celda vacía) de confirmado
        en 0 — no mostrar como conteo confirmado lo que nunca se registró. */
@@ -2808,6 +2829,15 @@ export default function App({ onSalir }) {
     "sin-precio": { etiqueta: "Sin precio", filtro: (p) => !precios[p.id] },
     "por-revisar": { etiqueta: "Con algo que revisar", filtro: (p) => (p.observaciones || []).length > 0 },
     "sin-marca": { etiqueta: "Sin marca", filtro: (p) => !String(p.marca || "").trim() },
+    /* PUNTO F · lo que falta llevar al ERP. Ahora que son dos sistemas
+       separados, esto es lo que evita que se desalineen sin que nadie lo note.
+       El marcador es un campo DEL PRODUCTO (`replicadoEn`), no una lista
+       aparte: una lista aparte se desincroniza —lección 1— y un campo viaja
+       con el producto y sale en el export.
+       Un producto editado DESPUÉS de replicarse vuelve a estar pendiente: se
+       compara `guardadoEn` contra `replicadoEn`, no un booleano. */
+    "sin-replicar": { etiqueta: "Falta pasarlo al ERP",
+      filtro: (p) => !p.replicadoEn || Number(p.guardadoEn || 0) > Number(p.replicadoEn) },
   };
   const conteoPendientes = Object.fromEntries(
     Object.entries(PENDIENTES_DE).map(([k, v]) => [k, catalogo.filter(v.filtro).length]));
@@ -3584,6 +3614,18 @@ export default function App({ onSalir }) {
               <ToolBtn onClick={() => fileRef.current && fileRef.current.click()} icon={<Upload size={14} />} label="Importar estructurado" />
               <ToolBtn onClick={descargarPlantilla} icon={<Download size={14} />} label="Plantilla" />
               <ToolBtn onClick={() => exportar(null)} icon={<Download size={14} />} label="Exportar todo" />
+              {/* PUNTO J · desde la última exportación. La fecha sale de la
+                  bitácora —por eso hacía falta registrarlas— y solo aparece si
+                  de verdad hubo una: un botón que no puede hacer nada estorba. */}
+              {(() => {
+                const ult = bitacora.filter((e) => e.origen === "exportacion").sort((a, b) => b.en - a.en)[0];
+                if (!ult) return null;
+                const n = catalogo.filter((p) => Number(p.guardadoEn || 0) > ult.en).length;
+                return (
+                  <ToolBtn onClick={() => exportar(null, ult.en)} icon={<Download size={14} />}
+                    label={"Solo lo cambiado (" + n + ")"} />
+                );
+              })()}
               <ToolBtn onClick={() => setVerBitacora("todo")} icon={<History size={14} />} label="Historial" />
               <ToolBtn onClick={abrirMasiva} icon={<Layers size={14} />} label="Cambiar un grupo" />
               <ToolBtn onClick={() => {
@@ -4018,6 +4060,18 @@ export default function App({ onSalir }) {
                                       </>
                                     ) : (
                                       <>
+                                        {/* PUNTO F · el visto del ERP, donde se ve el producto. */}
+                                        {(() => {
+                                          const puesto = p.replicadoEn && Number(p.guardadoEn || 0) <= Number(p.replicadoEn);
+                                          return (
+                                            <button onClick={() => marcarReplicado(p, !puesto)}
+                                              title={puesto ? "Ya está en el ERP — pulsa para desmarcar"
+                                                : (p.replicadoEn ? "Cambió después de pasarlo al ERP: hay que actualizarlo allá" : "Marcar que ya lo pasaste al ERP")}
+                                              style={{ background: puesto ? C.cyan : C.sup, border: "1px solid " + (puesto ? C.cyan : C.line),
+                                                borderRadius: 6, color: puesto ? C.sobreCian : C.muted, cursor: "pointer" }}
+                                              className="p-1 in-hover"><Check size={13} /></button>
+                                          );
+                                        })()}
                                         <button onClick={() => abrirEdicion(p)} title="Editar" style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 6, color: C.navy, cursor: "pointer" }} className="p-1 in-hover"><Pencil size={13} /></button>
                                         <button onClick={() => setDelId(p.id)} title="Enviar a la papelera" style={{ background: C.redbg, border: "1px solid " + C.red, borderRadius: 6, color: C.red, cursor: "pointer" }} className="p-1 in-hover"><Trash2 size={13} /></button>
                                       </>
@@ -4907,6 +4961,40 @@ export default function App({ onSalir }) {
 }
 
 /* ---------------- Componentes auxiliares ---------------- */
+
+/* ANTES / DESPUÉS — uno solo, para los tres caminos que cambian un producto:
+   editar a mano, editar con el asistente y corregir un hallazgo de auditoría.
+   Se escribió una vez a propósito: tres copias del mismo cuadro divergen a la
+   primera corrección, que es la lección que dejó el panel de aprobación vacío.
+   Recibe la lista `cambios` que ya producen `Edicion.editar` y `fusionar`. */
+function AntesDespues({ cambios, nombre, observaciones }) {
+  if (!cambios || !cambios.length) {
+    return <p style={{ color: C.muted }} className="text-sm">No hay nada que cambiar.</p>;
+  }
+  return (
+    <div>
+      {nombre && <div style={{ color: C.navy }} className="font-semibold text-sm mb-2">{nombre}</div>}
+      <table className="w-full text-xs">
+        <tbody>
+          {cambios.map((c, i) => (
+            <tr key={i} style={{ borderTop: i ? "1px solid " + C.line : "none" }}>
+              <td style={{ color: C.muted }} className="py-1.5 pr-3 align-top whitespace-nowrap">{c.campo}</td>
+              <td style={{ color: C.muted }} className="py-1.5 pr-2 align-top line-through">{String(c.de) || "—"}</td>
+              <td style={{ color: C.cyanD }} className="py-1.5 pr-2 align-top">→</td>
+              <td style={{ color: C.text }} className="py-1.5 font-medium align-top">{String(c.a) || "(vacío)"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {observaciones && observaciones.length > 0 && (
+        <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 8 }} className="mt-2 px-2.5 py-1.5">
+          <Lbl>Entra igual, con esto por revisar</Lbl>
+          {observaciones.map((o, i) => <div key={i} style={{ color: C.text }} className="text-[11px]">· {o.texto}</div>)}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /* Un solo modal para los cuatro paneles nuevos. Se escribió una vez y no cuatro
    porque la diferencia entre ellos es el contenido, no el marco: cuatro copias

@@ -170,6 +170,49 @@ export function planearTanda(items) {
       porConfirmar: porConfirmar.length, iguales: iguales.length, sinPrecio: sinPrecio.length } };
 }
 
+/* ----------------------------------------------------------------------------
+   SUBIDA MASIVA DE PRECIO — cuando un proveedor sube costos.
+
+   Dos modos: por PORCENTAJE («sube 8% toda la familia X») o a un VALOR fijo.
+   El resultado se redondea al peso, que es la única moneda que existe aquí.
+
+   Y EL CRUCE CON EL BLOQUE 9, que es lo que hace esto seguro: subir un 8% a 200
+   productos es rutina, pero pisar 12 precios que el dueño negoció uno a uno no
+   lo es. Los protegidos salen APARTE para confirmarse de uno en uno; el resto
+   se aplica de una vez. No se mezclan nunca, porque mezclarlos convierte una
+   rutina en una pérdida silenciosa.
+---------------------------------------------------------------------------- */
+export function planearSubida(items, ajuste) {
+  const { modo, valor } = ajuste || {};
+  const n = Number(valor);
+  if (!Number.isFinite(n)) return { error: "Ese valor no es un número." };
+  if (modo === "porcentaje" && n <= -100) return { error: "Un descuento del 100% o más dejaría el precio en cero o negativo." };
+  if (modo === "fijo" && n <= 0) return { error: "El precio fijo tiene que ser mayor que cero." };
+
+  const libres = [], protegidos = [], sinPrecio = [], iguales = [];
+  for (const it of (items || [])) {
+    const actual = it.actual || null;
+    const base = actual ? alPeso(actual.precioFinal) : null;
+    if (modo === "porcentaje" && (base === null || base <= 0)) { sinPrecio.push({ ...it, motivo: "no tiene precio al que aplicarle el porcentaje" }); continue; }
+    const nuevo = modo === "fijo" ? Math.round(n) : Math.round(base * (1 + n / 100));
+    if (nuevo <= 0) { sinPrecio.push({ ...it, motivo: "el ajuste dejaría el precio en cero o negativo" }); continue; }
+    const fila = { ...it, de: base, a: nuevo };
+    if (base !== null && base === nuevo) { iguales.push(fila); continue; }
+    (esProtegido(actual) ? protegidos : libres).push(fila);
+  }
+  return {
+    libres, protegidos, sinPrecio, iguales,
+    resumen: { total: (items || []).length, libres: libres.length, protegidos: protegidos.length,
+      sinPrecio: sinPrecio.length, iguales: iguales.length },
+  };
+}
+
+export function subidaCuadra(plan) {
+  if (!plan || !plan.resumen) return false;
+  const r = plan.resumen;
+  return r.libres + r.protegidos + r.sinPrecio + r.iguales === r.total;
+}
+
 export function tandaCuadra(t) {
   if (!t || !t.resumen) return false;
   const r = t.resumen;

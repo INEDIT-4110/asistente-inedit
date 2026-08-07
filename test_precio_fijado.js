@@ -132,6 +132,40 @@ const ok = (n, c, x) => { if (c) { pass++; console.log("  ✓ " + n); } else { f
     ok("sin plan no inventa texto", P.legible(null) === "");
   }
 
+  console.log("— SUBIDA MASIVA: LO PROTEGIDO NO SE MEZCLA CON LO RUTINARIO —");
+  {
+    const items = [
+      { idProducto: "a", nombre: "TUBO", actual: CALCULADO },              // 15000, calculado
+      { idProducto: "b", nombre: "TEE", actual: DEL_ERP },                 // 22700, del archivo
+      { idProducto: "c", nombre: "CODO", actual: null },                   // sin precio
+      { idProducto: "d", nombre: "YEE", actual: { precioFinal: 10000 } },  // calculado
+    ];
+    const p = P.planearSubida(items, { modo: "porcentaje", valor: 8 });
+    ok("los calculados se pueden aplicar de una vez", p.resumen.libres === 2, p.resumen);
+    ok("los protegidos salen APARTE, para confirmarlos uno a uno", p.resumen.protegidos === 1);
+    ok("y el que no tiene precio se reporta, no se inventa uno", p.resumen.sinPrecio === 1);
+    ok("todo producto cae en exactamente un montón", P.subidaCuadra(p), p.resumen);
+    ok("el 8% se calcula al peso", p.libres.find((x) => x.idProducto === "a").a === 16200,
+      p.libres.find((x) => x.idProducto === "a"));
+    ok("el protegido dice de cuánto a cuánto, para poder decidir",
+      p.protegidos[0].de === 22700 && p.protegidos[0].a === 24516, p.protegidos[0]);
+  }
+  {
+    const items = [{ idProducto: "a", actual: CALCULADO }, { idProducto: "b", actual: DEL_ERP }];
+    const fijo = P.planearSubida(items, { modo: "fijo", valor: 9999 });
+    ok("el modo «valor fijo» no necesita precio previo", fijo.resumen.libres === 1 && fijo.resumen.protegidos === 1);
+    ok("y pone exactamente ese valor", fijo.libres[0].a === 9999);
+    const sinCambio = P.planearSubida([{ idProducto: "a", actual: CALCULADO }], { modo: "fijo", valor: 15000 });
+    ok("poner el precio que ya tenía no cuenta como cambio", sinCambio.resumen.iguales === 1);
+    ok("un porcentaje sobre un producto sin precio se reporta",
+      P.planearSubida([{ idProducto: "x", actual: null }], { modo: "porcentaje", valor: 10 }).resumen.sinPrecio === 1);
+    ok("una bajada normal sí se aplica", P.planearSubida([{ idProducto: "a", actual: CALCULADO }], { modo: "porcentaje", valor: -10 }).libres[0].a === 13500);
+    ok("un -100% se rechaza antes de tocar nada", !!P.planearSubida([{}], { modo: "porcentaje", valor: -100 }).error);
+    ok("un valor fijo en cero también", !!P.planearSubida([{}], { modo: "fijo", valor: 0 }).error);
+    ok("y un valor que no es número", !!P.planearSubida([{}], { modo: "fijo", valor: "mucho" }).error);
+    ok("una lista vacía cuadra", P.subidaCuadra(P.planearSubida([], { modo: "fijo", valor: 5 })));
+  }
+
   console.log("\nRESULTADO precio fijado: " + pass + " ✓ / " + fail + " ✗");
   process.exit(fail ? 1 : 0);
 })();
