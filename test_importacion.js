@@ -332,6 +332,88 @@
       sinProc.filas[0].PROCEDENCIA_DE_DATOS === "");
   }
 
+  console.log("— EL CUADRE DE LA TANDA NO MEZCLA LO HEREDADO —");
+  {
+    /* El bug medido: se suben 26 líneas y el reporte dice 36, porque contaba
+       las pendientes heredadas de tandas anteriores contra un total que solo
+       cuenta las líneas de ESTA. En producción: 6 líneas, 25 pendientes. */
+    const estado = {
+      lineas: ["a", "b", "c", "d", "e", "f"],
+      guardados: [{ linea: "a" }, { linea: "b" }],
+      pendientes: [
+        { linea: "c", i: 2 }, { linea: "d", i: 3 },
+        { linea: "vieja1", deOtraTanda: true }, { linea: "vieja2", deOtraTanda: true },
+        { linea: "vieja3", deOtraTanda: true },
+      ],
+      errores: [{ linea: "e" }], excluidas: [{ linea: "f" }], hechas: [0, 1],
+    };
+    const p = L.pendientesPartidas(estado);
+    ok("las pendientes se parten en dos clases", p.deEstaTanda.length === 2 && p.deOtrasTandas.length === 3);
+    const r = L.resumenParaRetomar(estado);
+    ok("el resumen cuenta solo las pendientes de ESTA tanda", r.pendientes === 2, r.pendientes);
+    ok("y reporta las heredadas aparte, no las esconde", r.heredadas === 3);
+    ok("el total sigue siendo lo que se subió", r.total === 6);
+  }
+  {
+    /* Sin heredadas, todo sigue igual que antes: el arreglo no cambia el caso
+       normal, que es donde una corrección así suele romper algo. */
+    const simple = { lineas: ["a", "b"], guardados: [{ linea: "a" }], pendientes: [{ linea: "b", i: 1 }], errores: [], excluidas: [], hechas: [0] };
+    ok("una tanda sin heredadas informa cero", L.resumenParaRetomar(simple).heredadas === 0);
+    ok("y sus pendientes siguen contándose igual que antes", L.resumenParaRetomar(simple).pendientes === 1);
+    ok("un estado vacío no revienta", L.resumenParaRetomar({}).total === 0);
+    ok("partir pendientes de un estado nulo devuelve dos listas vacías",
+      L.pendientesPartidas(null).deEstaTanda.length === 0 && L.pendientesPartidas(null).deOtrasTandas.length === 0);
+    /* El cuadre sigue siendo el que ya existía: `cuadreDelReporte`. No se creó
+       uno nuevo — sería la segunda fuente que este mismo ciclo enseñó a evitar. */
+    ok("el cuadre del reporte sigue funcionando y es el único",
+      typeof L.cuadreDelReporte === "function" && L.cuadreDeTanda === undefined);
+  }
+
+  console.log("— EL PRECIO DEL ARCHIVO SOBREVIVE A LA RONDA DE PREGUNTAS —");
+  {
+    /* El bug medido: el dueño pone el precio en su Excel, el asistente pregunta
+       el material, y al responder el precio ya no está — porque la línea se
+       reenvía como TEXTO y `datosFila` se reconstruye por posición. */
+    const datosPrevios = [
+      { precioVenta: "12400", cantidadInicial: "20", categoria: "LIJAS" },
+      { precioVenta: "8900", cantidadInicial: "5", categoria: "LIJAS" },
+    ];
+    const grupo = { items: [{ i: 0, linea: "LIJA 100" }, { i: 1, linea: "LIJA 150" }] };
+    const heredados = L.datosPorLineaReenviada(grupo, datosPrevios, "tela");
+    ok("se guarda un dato por cada línea reenviada", Object.keys(heredados).length === 2);
+
+    /* La ronda siguiente: solo esas dos líneas, sin columnas. */
+    const lineasNuevas = ["LIJA 100 — tela", "LIJA 150 — tela"];
+    const r = L.datosFilaConHerencia(lineasNuevas, [], heredados);
+    ok("el precio del archivo sigue ahí tras responder", r[0].precioVenta === "12400", r[0]);
+    ok("y la cantidad también", r[0].cantidadInicial === "20");
+    ok("y la categoría que traía el archivo", r[0].categoria === "LIJAS");
+    ok("cada línea recupera LO SUYO, no la de al lado", r[1].precioVenta === "8900", r[1]);
+  }
+  {
+    /* La posición cambia entre rondas —solo se reenvía un grupo—, y emparejar
+       por posición fue justo el error. Se comprueba con el orden invertido. */
+    const datos = [{ precioVenta: "100" }, { precioVenta: "200" }];
+    const grupo = { items: [{ i: 1, linea: "B" }, { i: 0, linea: "A" }] };
+    const h = L.datosPorLineaReenviada(grupo, datos, "x");
+    const r = L.datosFilaConHerencia(["A — x", "B — x"], [], h);
+    ok("empareja por LÍNEA, no por posición", r[0].precioVenta === "100" && r[1].precioVenta === "200", r);
+  }
+  {
+    /* Un dato nuevo del archivo manda sobre el heredado; una celda vacía no
+       borra lo que ya había — la misma regla que el upsert. */
+    const h = { [L.claveComparacionExportada ? "" : ""]: null };
+    const heredados = L.datosPorLineaReenviada({ items: [{ i: 0, linea: "X" }] }, [{ precioVenta: "100", cantidadInicial: "9" }], "y");
+    const conNuevo = L.datosFilaConHerencia(["X — y"], [{ precioVenta: "555", cantidadInicial: "" }], heredados);
+    ok("un precio nuevo del archivo pisa al heredado", conNuevo[0].precioVenta === "555");
+    ok("pero una celda vacía NO borra lo heredado", conNuevo[0].cantidadInicial === "9", conNuevo[0]);
+    ok("sin herencia devuelve lo del archivo tal cual",
+      L.datosFilaConHerencia(["Z"], [{ precioVenta: "7" }], {})[0].precioVenta === "7");
+    ok("sin nada, no inventa datos", L.datosFilaConHerencia(["Z"], [], {})[0] === null);
+    ok("listas vacías no revientan", L.datosFilaConHerencia(null, null, null).length === 0);
+    ok("un grupo sin datos previos no hereda nada", Object.keys(L.datosPorLineaReenviada({ items: [{ i: 0, linea: "A" }] }, [], "x")).length === 0);
+  }
+
   console.log("\nRESULTADO importación: " + pass + " ✓ / " + fail + " ✗");
   process.exit(fail ? 1 : 0);
 })();

@@ -2225,13 +2225,43 @@ export default function App({ onSalir }) {
     let previoEstado = null;
     try { const g = await storage.get(Lote.claveEstado(wsId)); previoEstado = g && g.value ? JSON.parse(g.value) : null; } catch (e) {}
     estado.pendientes = Lote.pendientesQueSiguenVivas(previoEstado, lineas);
-    estado.datosFila = datosFila;   // costo/margen/categoría/precioVenta de la plantilla, por índice
+    /* El dato del archivo se recompone con lo heredado de rondas anteriores: lo
+       que el dueño acaba de subir manda, y donde su celda venga vacía se rescata
+       lo que ya se sabía. Una celda vacía nunca borra un dato que existía. */
+    estado.datosHeredados = (previoEstado && previoEstado.datosHeredados) || {};
+    estado.datosFila = Lote.datosFilaConHerencia(lineas, datosFila, estado.datosHeredados);
     /* Fase 6.5 (corrección 4): el proceso toma posesión de la lista -> se LIMPIA
        el borrador y la lista en pantalla. El excedente NO se pierde: vive en
        `estado`, retomable. Así no invita a reprocesar y volver a gastar tokens. */
     await limpiarBorradorLote(wsId);
     setLote((prev) => ({ ...prev, texto: "", filas: [], revision: null, excluidas: excluidasReporte, lineasTotales: lineas }));
     await correrLote(estado, Lote.indicesPorProcesar(estado, false));
+  }
+
+  /* Saca una línea de la cola de preguntas, definitivamente.
+
+     NO SE BORRA: pasa a `excluidas` con su motivo, así que sigue saliendo en el
+     reporte del lote. La diferencia con ignorarla es que la cola se ARRASTRA a
+     propósito —para no perder trabajo pagado—, de modo que lo ignorado vuelve
+     en cada tanda siguiente y engorda la cuenta. Sacarla es lo único que la
+     detiene, y por eso hacía falta un botón y no una convención. */
+  async function descartarPendiente(pend) {
+    if (!pend) return;
+    const quedan = (lote.resultados.pendientes || []).filter((p) => p !== pend);
+    setLote((prev) => ({ ...prev, resultados: { ...prev.resultados, pendientes: quedan } }));
+    try {
+      const g = await storage.get(Lote.claveEstado(wsId));
+      const est = g && g.value ? JSON.parse(g.value) : null;
+      if (est) {
+        est.pendientes = (est.pendientes || []).filter((p) => claveComparacion(p && p.linea) !== claveComparacion(pend.linea));
+        est.excluidas = [...(est.excluidas || []), { linea: pend.linea, motivo: "Sacada de la cola por el dueño" }];
+        await storage.set(Lote.claveEstado(wsId), JSON.stringify(est));
+      }
+    } catch (e) {
+      setAviso({ tipo: "err", texto: "Salió de la pantalla pero no se pudo guardar; puede volver al recargar." });
+      return;
+    }
+    setAviso({ tipo: "ok", texto: "Sacada de la cola. Queda anotada en el reporte del lote." });
   }
 
   /* Ejecuta (o retoma) un lote sobre un estado persistido. `porHacer` son los
@@ -2556,10 +2586,24 @@ export default function App({ onSalir }) {
   /* Resolución masiva: una sola respuesta para todas las líneas que hicieron la
      MISMA pregunta. Requiere el permiso del plan (Profesional en adelante), que
      el motor de la Fase 1b ya definía y hasta hoy nadie consumía. */
-  function resolverGrupo(grupo, respuesta) {
+  async function resolverGrupo(grupo, respuesta) {
     const texto = String(respuesta || "").trim();
     if (!texto) return;
     const lineas = grupo.items.map((p) => p.linea + " — " + texto);
+    /* LO QUE TRAÍA EL ARCHIVO VIAJA CON LA LÍNEA. Al reenviar como texto, el
+       precio, la cantidad y la categoría del Excel se quedaban atrás: la
+       siguiente pasada reconstruía `datosFila` desde un texto que ya no tiene
+       columnas. Se guardan por línea —no por posición, que cambia en cada
+       ronda— para que la respuesta a una pregunta no cueste el resto de datos. */
+    try {
+      const g = await storage.get(Lote.claveEstado(wsId));
+      const est = g && g.value ? JSON.parse(g.value) : null;
+      if (est) {
+        est.datosHeredados = { ...(est.datosHeredados || {}),
+          ...Lote.datosPorLineaReenviada(grupo, est.datosFila, texto) };
+        await storage.set(Lote.claveEstado(wsId), JSON.stringify(est));
+      }
+    } catch (e) { console.warn("[INEDIT] No se pudo conservar el dato del archivo entre rondas:", e && e.message); }
     setLote((prev) => ({ ...prev, texto: lineas.join("\n"), filas: [], revision: null,
       resultados: { ...prev.resultados, pendientes: prev.resultados.pendientes.filter((p) => !grupo.items.includes(p)) } }));
     setAviso({ tipo: "ok", texto: grupo.items.length + " líneas quedaron listas con esa respuesta. Pulsa «Procesar con la IA» para enviarlas." });
@@ -2675,6 +2719,12 @@ export default function App({ onSalir }) {
         .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
         @keyframes ineditDot { 0%,80%,100%{opacity:.25;transform:translateY(0)} 40%{opacity:1;transform:translateY(-3px)} }
         @keyframes ineditIn { from{opacity:0;transform:translateY(4px)} to{opacity:1;transform:none} }
+        /* El aviso de categorías por aprobar: latido lento, no parpadeo. Detrás
+           hay productos retenidos, así que tiene que verse; pero algo que
+           parpadea rápido se tapa con la mano y se deja de mirar. */
+        @keyframes ineditPulso { 0%,100%{transform:scale(1)} 50%{transform:scale(1.045)} }
+        .in-pulso { animation: ineditPulso 2.4s ease-in-out infinite; }
+        @media (prefers-reduced-motion: reduce) { .in-pulso { animation: none; } }
         .in-fade { animation: ineditIn .25s ease both; }
         .in-hover:hover { filter: brightness(1.08); }
         .in-row:hover { background: var(--sup-2); }
@@ -2781,10 +2831,18 @@ export default function App({ onSalir }) {
             const nProp = Cat.agruparPropuestas(lote.resultados.pendientes || [], catalogo, catAprobadas).length;
             if (!nProp) return null;
             return (
+              /* EL AVISO SE PERDÍA. Era una píldora cian entre otras píldoras
+                 cian de la misma barra, así que no se distinguía de un botón
+                 cualquiera — y detrás hay productos RETENIDOS que no entran al
+                 catálogo hasta que alguien decida. Ahora usa el color de alarma
+                 de la marca, que no se usa en ningún otro sitio de esta barra,
+                 y dice qué está en juego, no solo cuántas son. */
               <button onClick={() => setPanelCat(true)}
-                style={{ background: C.cyan, color: C.sobreCian, border: "none", borderRadius: 999, cursor: "pointer", fontFamily: F.sans, minHeight: 32 }}
-                className="px-2.5 py-0.5 text-xs font-bold flex items-center gap-1 in-hover">
-                <Layers size={12} />{nProp} categoría(s) por aprobar
+                title={nProp + " categorías esperando: los productos que las usan NO están en el catálogo todavía"}
+                style={{ background: C.red, color: "#FFFFFF", border: "2px solid #FFFFFF", borderRadius: 999,
+                  cursor: "pointer", fontFamily: F.sans, minHeight: 34, boxShadow: "0 0 0 2px " + C.red }}
+                className="px-3 py-1 text-xs font-bold flex items-center gap-1.5 in-hover in-pulso">
+                <AlertTriangle size={14} />{nProp} categoría(s) por aprobar — hay productos esperando
               </button>
             );
           })()}
@@ -3006,11 +3064,59 @@ export default function App({ onSalir }) {
                     {lote.resultados.ok.length > 0 && (() => { const conAv = lote.resultados.ok.filter((o) => o.avisos > 0).length;
                       const conNueva = lote.resultados.ok.filter((o) => o.item && (o.item.categoriaNueva || o.item.familiaNueva)).length;
                       return <div style={{ color: C.green }} className="font-medium">✓ {lote.resultados.ok.length} guardados{conAv ? " · " + conAv + " con avisos de formato" : ""}{conNueva ? " · " + conNueva + " propusieron clasificación nueva (revísalos en el reporte)" : ""}</div>; })()}
+                    {/* LAS HEREDADAS, APARTE. Contarlas junto a las de esta lista
+                        es lo que hacía que 26 líneas subidas se reportaran como
+                        36: son preguntas de tandas anteriores que se conservan
+                        para no perder trabajo ya pagado, pero no salieron de
+                        estas líneas y no pueden inflar su cuenta. */}
+                    {(() => {
+                      const p = Lote.pendientesPartidas({ pendientes: lote.resultados.pendientes });
+                      if (!p.deEstaTanda.length && !p.deOtrasTandas.length) return null;
+                      return (
+                        <div style={{ color: C.navy }} className="font-medium">
+                          ? {p.deEstaTanda.length} esperan respuesta de esta lista
+                          {p.deOtrasTandas.length > 0 && (
+                            <span style={{ color: C.muted }} className="font-normal">
+                              {" "}· {p.deOtrasTandas.length} vienen de tandas anteriores (se conservan; no son de estas líneas)
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {!lote.procesando && (
                       <button onClick={descargarReporteLote} style={btn(C.sup, C.navy)} className="px-2 py-1 text-xs font-medium flex items-center gap-1 in-hover">
                         <Download size={12} />Descargar reporte del lote
                       </button>
+                    )}
+
+                    {/* SACAR DE LA COLA. Un producto subido por error no tenía
+                        salida: se quedaba preguntando para siempre y engordaba
+                        cada tanda siguiente. Ignorarlo no es una opción — la
+                        cola se arrastra a propósito, así que lo ignorado vuelve.
+                        No se pierde: queda en el reporte como descartado. */}
+                    {lote.resultados.pendientes.length > 0 && !lote.procesando && (
+                      <details style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 8 }} className="p-2">
+                        <summary style={{ color: C.navy, cursor: "pointer" }} className="text-xs font-medium">
+                          Sacar alguna de la cola ({lote.resultados.pendientes.length})
+                        </summary>
+                        <p style={{ color: C.muted }} className="text-[11px] mt-1 mb-1.5">
+                          Para lo que se subió por error. Sale del proceso y no vuelve a preguntar; queda anotado en el reporte.
+                        </p>
+                        <div className="space-y-1 max-h-44 overflow-y-auto">
+                          {lote.resultados.pendientes.map((p, i) => (
+                            <div key={i} className="flex items-center gap-2">
+                              <button onClick={() => descartarPendiente(p)} title="Sacar de la cola"
+                                style={{ background: C.sup, color: C.red, border: "1px solid " + C.line, borderRadius: 6, cursor: "pointer" }}
+                                className="px-1.5 py-0.5 text-[11px] shrink-0 in-hover">Sacar</button>
+                              <span style={{ color: C.text }} className="text-[11px] truncate">
+                                {String(p.linea || "").slice(0, 70)}
+                                {p.deOtraTanda && <span style={{ color: C.muted }}> (de una tanda anterior)</span>}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </details>
                     )}
 
                     {/* RESOLUCIÓN MASIVA: una respuesta para todas las líneas que
