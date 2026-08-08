@@ -47,3 +47,118 @@
 - **Baterías (`npm test`) — once:** validador 42 · paridad 42 · calculadora 32 · clasificación 39 · papelera 18 · inventario 23 · importación 56 · identidad 25 · modelos 20 · límites 30 · categorías 30. Cada módulo `lib/` nuevo estrena la suya.
 - **Skills (2):** `verificacion-pre-merge`, `clasificacion-inedit`. Deliberadamente pocas — el aprendizaje por fase va al Registro, no a skills nuevas. *(Nota de juicio, no de medición: el objetivo "8–12" de CLAUDE.md sigue sin alcanzarse porque pocas cosas cumplen el criterio estricto de creación; no se inventan skills para llenar el rango. Claude Code no expone conteos de disparo, así que esto es estimación.)*
 - **Comandos (4):** `/diagnostico`, `/verificar`, `/pr-borrador`, `/mantenimiento-proyecto`.
+
+---
+
+## 2026-08-04 · Ronda de bugs de uso real — estado al agotar contexto
+
+**Rama `dev` en `df7435a`. Producción: 826 productos. 21 baterías, 930 ✓ / 0 ✗.**
+Plan de Fase 8 v2 **aprobado** (incluido el punto L de navegación, en la primera
+tanda junto a I y K). Nada tocado en `main`.
+
+### Cerrado y verificado
+
+| # | Bug | Causa raíz | Estado |
+|---|---|---|---|
+| 1 | Panel de aprobación vacío con «33 esperando» | Dos colas distintas: el contador leía `plan.resumen.pendientes`, el panel `lote.resultados.pendientes`. Y al aplicar, las 33 filas se descartaban sin traza | Arreglado: se decide en la vista previa, sin segunda cola. Verificado en interfaz |
+| 2 | Referencias con fracción | El caso reportado estaba bien; el bug eran 82 referencias con guion, pegadas o doble barra | 82 reparadas en producción, derivando la forma del nombre |
+| 3 | ¿Guion o guion bajo? | No era cambio de criterio: RULE_BASE enseñaba la regla con ejemplos **pegados** (`2"1/2`) y los nombres reales vienen con espacio | Regla reescrita con las dos caras y todas las formas de entrada |
+| 4 | Misma palabra, tres abreviaturas | `abreviaturasFijadas` dejaba de reforzar una palabra en cuanto había dos formas → un desliz se volvía permanente. Y el tope de 40 cortaba por posición | Cuenta usos y refuerza la mayoritaria (2/3); tope 200 por frecuencia. 13 tejas unificadas, 3 duplicados a papelera, `TRASPARENTE`→`TRANSPARENTE` |
+| 5 | Tanda 26 → reportó 36 | Las pendientes heredadas se contaban contra un total que solo cuenta las líneas de esta tanda. Estado real: `lineas: 6`, `pendientes: 25` | Se informan aparte. **No se creó un cuadre nuevo**: `cuadreDelReporte` ya existía |
+| 6 | «Resolver varias» pierde precio/cantidad | Reenvía como texto plano; `datosFila` se reconstruía desde un texto sin columnas | El dato viaja **por línea**, no por posición. 12 casos de batería |
+| 7 | No se podía sacar de la cola | Ignorar no servía: la cola se arrastra, así que volvía cada tanda | Botón «Sacar»; pasa a `excluidas` con motivo, sigue en el reporte |
+| 8 | Aviso de categoría invisible | Píldora cian entre píldoras cian | Rojo de marca, dice que hay productos esperando, latido lento, respeta `prefers-reduced-motion` |
+
+### NO empezado — sin nada a medias
+
+- **Bug 9** — precios que no se guardaron en la importación de IA. *Pista del
+  ciclo:* mismo patrón que el bug 1 (un camino que se salta un paso que el otro
+  sí corre). Mirar `aplicarPrecioDeFila` frente a lo que hace `resolverGrupoCategoria`.
+- **Bug 10** — verificación de similares también en carga masiva. Es el punto G
+  del plan; confirmar que corre en import, no solo en creación interactiva.
+- **Revisión de seguridad completa** — incluida la cobertura del límite de
+  peticiones sobre las rutas nuevas (resolución de categorías en la vista previa,
+  `descartarPendiente`).
+- **Fase 8 entera** — orden aprobado: I, K, L → E, H → A, B → F, J → G → C, D.
+
+### Para quien retome
+
+Los scripts de medición y reparación contra producción quedaron en el
+scratchpad de la sesión (`repararMixtos.mjs`, `seguridadYHumo.cjs`,
+`verificarProd.mjs`, `servidorUI.cjs`). El patrón que funcionó en los ocho bugs:
+**medir contra producción antes de tocar, distinguir lo que ya estaba roto de lo
+que rompería el arreglo, y comprobar que la corrección no crea el problema que
+viene a resolver.**
+
+---
+
+## 2026-08-04 (cont.) · Bugs cerrados y Fase 8 empezada
+
+**Rama `dev`. 22 baterías, 981 ✓ / 0 ✗. `main` sin tocar.**
+
+### Los diez bugs, cerrados
+
+Los ocho de la tanda anterior más:
+
+- **9 · Precio perdido al resolver una pendiente en el chat.** Comparé
+  `aplicarPrecioDeFila` contra `resolverGrupoCategoria` como estaba previsto: los
+  **dos lo aplican bien**. El que faltaba era un tercero — `resolverPendiente`
+  manda la pendiente al chat y `confirmar()` no conocía `datosFila`. Ahora los
+  datos viajan con la pendiente; la cantidad se inyecta antes de escribir y el
+  precio se aplica después. Y no se ofrece calculadora ni conteo si la fila ya
+  traía el dato.
+- **10 · Parecidos en carga masiva.** Es el punto G, así que el módulo se
+  construyó una vez y se conectó a las dos puertas.
+
+### Revisión de seguridad — completa
+
+Cinco sistemas confirmados contra el bundle desplegado. **Las dos rutas nuevas de
+hoy no son endpoints nuevos**: ambas escriben por `/api/kv`, así que heredan
+`requireSession` y `limitar("escritura")`. Verificado en vivo — 401 sin sesión
+las dos, y las dos vuelven con `X-Limite-Restantes`. Claves fuera de git y del
+código.
+
+### Fase 8 — hecho
+
+| Punto | Estado |
+|---|---|
+| **I** · «Por completar» | Barra de filtros con conteo (sin precio / por revisar / sin marca). Las píldoras en cero no se pintan |
+| **K** · Papelera por vencer | Aviso a ≤3 días con enlace directo |
+| **L** · Navegación | **Corregí mi propia lectura del plan:** el catálogo YA era colapsable; lo que no hacía era usarlo (`colapsadas` arrancaba vacío). Ahora entra colapsado por familia si pasa de 60 productos, con «Abrir/Cerrar todo». Y buscar o filtrar **ignora el colapso** — sin eso, buscar sobre un catálogo cerrado no enseñaba nada |
+| **E** · Historial accionable | Creaciones y exportaciones ya se registran. Botón «Revertir» que pasa por `Edicion.editar`, avisa de cambios posteriores, pide restaurar si está en papelera, y **añade** entrada en vez de borrar la original. Crear y exportar no son revertibles |
+| **H** · Qué cambió | Resumen al abrir. La marca se escribe al **salir**, no al entrar |
+| **A** (parcial) | Precio editable como campo del formulario, **nace protegido**. Nombre del producto arriba en la calculadora |
+
+**Calibración de G, con dato:** contra los 826 reales, el umbral 0,75 avisa en el
+**22%** — no en el <5% que yo había supuesto en el plan. Pero al mirar *qué*
+avisa no es ruido: son pares reales con marca / sin marca (`LLANA LISA 11"
+ALUMINIO` y `LLANA LISA TRUPER 11" ALUMINIO`). El catálogo ya tiene ~186
+productos con posible gemelo. Se fijó en 0,75 porque el caso que lo destapó
+puntúa exactamente eso.
+
+### Falta de Fase 8
+
+- **A** (resto): «Editar con el asistente» por ID + antes/después obligatorio en
+  los dos caminos + actualización masiva de precio (cruzada con el bloque 9)
+- **B**: hallazgos de auditoría accionables
+- **F**: productos recién creados / replicado en el ERP
+- **J**: exportar «modificado desde…» — **ya tiene de dónde**: las exportaciones
+  se registran desde este commit
+- **C**: guía permanente + ayuda junto a los botones
+- **D**: explicación de los parámetros
+
+Nada a medias: cada punto hecho está construido, probado y en el bundle.
+
+### Fase 8 · segunda tanda (mismo día)
+
+Hecho además: **`<AntesDespues>` compartido**, **precio masivo** con el cruce del
+bloque 9, **J** (exportar solo lo cambiado) y **F** (visto del ERP).
+
+**Fase 8 COMPLETA.** A (editar con el asistente + antes/despues obligatorio
+en los dos caminos + precio masivo), B (hallazgos accionables), C (guia en
+`guia.js` como datos + ayuda junto a los botones) y D (los doce parametros
+explicados, junto a su definicion en `precio.js`).
+
+**Estado final: los diez bugs cerrados y los once puntos de Fase 8
+construidos.** 23 baterias, 1057 / 0 fallos. Build verde. ERP-neutral 0.
+`main` sin tocar desde `e57a709` — todo espera en `dev`.

@@ -149,20 +149,40 @@ export function resolverPropuesta(grupo, decision, valor) {
    palabras que hoy tienen UNA sola abreviatura en uso. Las que ya divergieron
    no se refuerzan: reforzar una de las dos sería elegir por el dueño.
 ---------------------------------------------------------------------------- */
-export function abreviaturasFijadas(catalogo, mapaDe, tope = 40) {
+export function abreviaturasFijadas(catalogo, mapaDe, tope = 200) {
+  /* Se cuenta CUÁNTAS VECES se usó cada abreviatura, no solo cuáles existen.
+     La diferencia importa: con 29 usos de LE y 1 de LC no hay dos criterios,
+     hay uno y un desliz. */
   const m = new Map();
   for (const p of (catalogo || [])) {
     for (const { palabra, abrev } of (mapaDe(p) || [])) {
-      if (!m.has(palabra)) m.set(palabra, new Set());
-      m.get(palabra).add(abrev);
+      if (!m.has(palabra)) m.set(palabra, new Map());
+      const c = m.get(palabra);
+      c.set(abrev, (c.get(abrev) || 0) + 1);
     }
   }
+
   const fijas = [];
-  for (const [pal, set] of m) {
-    if (set.size === 1 && pal.length >= 4) fijas.push([...set][0] + " = " + pal);
-    if (fijas.length >= tope) break;
+  for (const [pal, cuentas] of m) {
+    if (pal.length < 4) continue;
+    const usos = [...cuentas.entries()].sort((a, b) => b[1] - a[1]);
+    const total = usos.reduce((a, x) => a + x[1], 0);
+    if (usos.length === 1) { fijas.push({ texto: usos[0][0] + " = " + pal, peso: total }); continue; }
+    /* LA PALABRA YA DISPERSA ERA EL AGUJERO. Antes, en cuanto una palabra tenía
+       dos abreviaturas se dejaba de reforzar —«elegir sería decidir por el
+       dueño»—, y eso convertía un desliz en permanente: el primer producto que
+       divergía apagaba la guía para todos los siguientes, así que la tanda
+       entera seguía divergiendo. Medido: LECHOZA salió LE y LC, TRASPARENTE
+       salió TR, TS y TP dentro de la MISMA importación.
+       Con una mayoría clara (dos tercios) no se está eligiendo: se está
+       diciendo cuál es el criterio que el catálogo ya tiene. Sin mayoría clara
+       sí sería elegir, y entonces se calla y lo resuelve la auditoría. */
+    if (usos[0][1] >= total * (2 / 3)) fijas.push({ texto: usos[0][0] + " = " + pal, peso: total });
   }
-  return fijas;
+  /* Si hay que cortar, que caiga lo que menos se usa — no lo que el catálogo
+     tuviera de último. El tope antiguo de 40 dejaba fuera palabras enteras por
+     su posición: con 829 productos, TEJA y LECHOZA nunca llegaban al prompt. */
+  return fijas.sort((a, b) => b.peso - a.peso).slice(0, tope).map((x) => x.texto);
 }
 
 /* Añade una categoría a la lista de aprobadas sin duplicar (plegando acentos). */

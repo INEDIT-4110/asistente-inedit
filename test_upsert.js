@@ -228,6 +228,47 @@ const ok = (n, c, x) => { if (c) { pass++; console.log("  ✓ " + n); } else { f
       U.planear([{ idInterno: ID_A, costoUnitario: "" }], conCosto, { azar, validarDuro: validar }).resumen.sinCambio === 1);
   }
 
+  console.log("— APROBAR LA CATEGORÍA EN EL PLAN LO REHACE, NO DEJA COLA —");
+  {
+    /* El bug real: el resumen decía «33 esperando aprobación» y el panel salía
+       vacío, porque el contador y el panel leían fuentes distintas. La cura no
+       es sincronizar dos colas: es que la decisión rehaga ESTE plan y no exista
+       una segunda cola que pueda desincronizarse. */
+    const filas = [
+      { descripcion: "GRIFO LAVAMANOS", referencia: "GR-1", categoria: "GRIFERÍA" },
+      { descripcion: "DUCHA TELÉFONO", referencia: "DC-1", categoria: "GRIFERÍA" },
+      { descripcion: "TUBO PVC", referencia: "TB-9", categoria: "TUBERÍA DE PRESIÓN" },
+    ];
+    let aprobadas = ["TUBERÍA DE PRESIÓN"];
+    const planear = (fs, ap) => U.planear(fs, [], { azar, validarDuro: validar,
+      admitida: (c) => ap.some((a) => a === c) });
+
+    const antes = planear(filas, aprobadas);
+    ok("de entrada, 2 quedan retenidas y 1 entra", antes.resumen.pendientes === 2 && antes.resumen.nuevos === 1, antes.resumen);
+    ok("el contador del resumen y la lista de propuestas dicen LO MISMO",
+      antes.resumen.pendientes === U.categoriasPropuestas(antes).reduce((a, c) => a + c.cuantos, 0),
+      { contador: antes.resumen.pendientes, enLaLista: U.categoriasPropuestas(antes).reduce((a, c) => a + c.cuantos, 0) });
+
+    /* El dueño aprueba: se rehace el plan con el vocabulario nuevo. */
+    aprobadas = [...aprobadas, "GRIFERÍA"];
+    const despues = planear(filas, aprobadas);
+    ok("aprobada la categoría, las retenidas pasan a entrar", despues.resumen.nuevos === 3, despues.resumen);
+    ok("y ya no queda ninguna esperando", despues.resumen.pendientes === 0);
+    ok("no se perdió ninguna fila por el camino", U.planCuadra(despues) && despues.resumen.filas === 3);
+    ok("y ninguna se duplicó al rehacer el plan",
+      new Set(despues.nuevos.map((n) => n.producto.referencia)).size === 3);
+  }
+  {
+    /* Fundir con una existente: la fila tiene que llevar la categoría DESTINO,
+       no la que traía el archivo. Si no, se aprueba una cosa y entra otra. */
+    const filas = [{ descripcion: "GRIFO", referencia: "GR-2", categoria: "GRIFERIA LAVAMANOS" }];
+    const destino = "GRIFERÍA LAVAMANOS";
+    const fundidas = filas.map((f) => ({ ...f, categoria: destino }));
+    const plan = U.planear(fundidas, [], { azar, validarDuro: validar, admitida: (c) => c === destino });
+    ok("fundida, la fila entra con la categoría de destino", plan.resumen.nuevos === 1);
+    ok("y con la ortografía de destino, no la del archivo", plan.nuevos[0].producto.categoria === destino);
+  }
+
   console.log("— CASOS BORDE —");
   {
     ok("lista vacía da un plan que cuadra", U.planCuadra(U.planear([], catalogo, { azar })));

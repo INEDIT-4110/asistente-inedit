@@ -113,6 +113,56 @@ const ok = (n, c, x) => { if (c) { pass++; console.log("  ✓ " + n); } else { f
     ok("sin entrada devuelve vacío", B.legible(null) === "");
   }
 
+  console.log("— CREAR Y EXPORTAR TAMBIÉN SON HISTORIA —");
+  {
+    const ID = "IN-" + "A".repeat(22);
+    const cre = B.anotar({ idInterno: ID, nombre: "TUBO", origen: "creacion",
+      cambios: [{ campo: "creado", de: "", a: "TUBO" }], ahora: 1000 });
+    ok("una creación se puede anotar", cre.ok, cre.motivo);
+    const exp = B.anotar({ idInterno: ID, origen: "exportacion",
+      cambios: [{ campo: "exportado", de: "", a: "737 productos" }], ahora: 1000 });
+    ok("una exportación también", exp.ok);
+    ok("un origen inventado sigue rechazándose", !B.anotar({ idInterno: ID, origen: "loquesea", cambios: [{ campo: "x", de: "", a: "y" }] }).ok);
+  }
+  {
+    /* Revertir una creación sería borrar un producto —otra cosa, con su
+       papelera— y una exportación no cambió nada que deshacer. */
+    const ID = "IN-" + "B".repeat(22);
+    const edicion = B.anotar({ idInterno: ID, origen: "edicion-manual", cambios: [{ campo: "nombre", de: "A", a: "B" }], ahora: 1 }).entrada;
+    const creacion = B.anotar({ idInterno: ID, origen: "creacion", cambios: [{ campo: "creado", de: "", a: "A" }], ahora: 1 }).entrada;
+    const exportacion = B.anotar({ idInterno: ID, origen: "exportacion", cambios: [{ campo: "exportado", de: "", a: "10" }], ahora: 1 }).entrada;
+    ok("una edición se puede revertir", B.esRevertible(edicion));
+    ok("una creación NO", !B.esRevertible(creacion));
+    ok("una exportación tampoco", !B.esRevertible(exportacion));
+    ok("ni una entrada sin cambios", !B.esRevertible({ origen: "edicion-manual", cambios: [] }));
+    ok("ni una nula", !B.esRevertible(null));
+  }
+
+  console.log("— QUÉ CAMBIÓ DESDE LA ÚLTIMA VEZ —");
+  {
+    const ID = (c) => "IN-" + c.repeat(22);
+    const bit = [
+      { id: "1", en: 500, origen: "creacion", idInterno: ID("A") },
+      { id: "2", en: 1500, origen: "creacion", idInterno: ID("B") },
+      { id: "3", en: 1600, origen: "edicion-manual", idInterno: ID("B") },
+      { id: "4", en: 1700, origen: "edicion-masiva", idInterno: ID("C") },
+      { id: "5", en: 1800, origen: "exportacion", idInterno: ID("D") },
+    ];
+    const n = B.novedadesDesde(bit, 1000);
+    ok("solo cuenta lo posterior a la marca", n.entradas === 4, n.entradas);
+    ok("separa creados", n.creados === 1);
+    ok("y exportaciones", n.exportaciones === 1);
+    ok("todo lo demás es «ediciones», venga del camino que venga", n.ediciones === 2, n.ediciones);
+    ok("cuenta productos distintos, no entradas", n.productos === 3, n.productos);
+    ok("sin marca previa se dice «primera vez», no «0 cambios»",
+      B.novedadesDesde(bit, undefined).primeraVez === true);
+    ok("y en la primera vez no se afirma que haya novedades", B.novedadesDesde(bit, undefined).hay === false);
+    ok("sin novedades, `hay` es falso", B.novedadesDesde(bit, 9999).hay === false);
+    ok("una bitácora vacía no revienta", B.novedadesDesde([], 1).entradas === 0);
+    ok("y una nula tampoco", B.novedadesDesde(null, 1).hay === false);
+    ok("la clave de la última visita es por negocio", B.claveUltimaVisita("ws1") === "config:ultimaVisita:ws1");
+  }
+
   console.log("\nRESULTADO bitácora: " + pass + " ✓ / " + fail + " ✗");
   process.exit(fail ? 1 : 0);
 })();

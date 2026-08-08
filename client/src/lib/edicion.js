@@ -251,3 +251,61 @@ export function auditarGrupo(catalogo, filtro, campos = ["familia", "marca", "un
   }
   return { productos: productos.length, informe };
 }
+
+/* ----------------------------------------------------------------------------
+   BLOQUE 5-bis · EDITAR CON EL ASISTENTE.
+
+   El chat sabe construir un nombre y una referencia según el estándar; quien
+   edita a mano tiene que saberlo él. Esto abre el chat con el producto cargado
+   y devuelve su propuesta como un cambio más — que pasa por la MISMA puerta que
+   la edición manual: revisión, unicidad y bitácora.
+
+   TRES CUIDADOS QUE NO SON OPCIONALES
+
+   1 · SE CARGA POR `idInterno`, NUNCA POR REFERENCIA. El asistente reescribe la
+       referencia — es literalmente para lo que sirve—, así que emparejar por
+       ella perdería el vínculo justo cuando hace su trabajo.
+
+   2 · SE FIRMA EL ESTADO DE PARTIDA. El chat tarda; si el producto cambia
+       entretanto (otra pestaña, otra persona), la propuesta está construida
+       sobre algo que ya no existe. Es el mismo problema que `firmar` resuelve
+       en la edición masiva, y se resuelve igual.
+
+   3 · SI LA PROPUESTA TRAE OTRO ID, SE DESCARTA ENTERA. No se «corrige» ni se
+       ignora el campo: una respuesta de la IA que toca la identidad no es de
+       fiar en ninguna de sus partes.
+---------------------------------------------------------------------------- */
+export function firmaDeProducto(producto) {
+  const p = producto || {};
+  const partes = [p.idInterno, ...EDITABLES.map((c) => (p[c] === undefined || p[c] === null ? "" : p[c]))];
+  const texto = partes.join("|");
+  let h = 0x811c9dc5;
+  for (let i = 0; i < texto.length; i++) { h ^= texto.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+  return h.toString(36);
+}
+
+export function planearEdicionAsistida(actual, propuesta, opciones = {}) {
+  if (!actual || !actual.idInterno) return { ok: false, motivo: "Ese producto no tiene ID permanente." };
+  if (!propuesta) return { ok: false, motivo: "El asistente no devolvió ningún producto." };
+
+  /* Cuidado 3: la identidad no se negocia. */
+  const suID = String(propuesta.idInterno || "").trim();
+  if (suID && suID !== String(actual.idInterno)) {
+    return { ok: false, motivo: "La propuesta viene con otro ID interno. Se descarta entera: una respuesta que cambia la identidad no es de fiar en ninguna de sus partes." };
+  }
+  /* Cuidado 2: ¿sigue siendo el mismo producto de partida? */
+  if (opciones.firma && opciones.firma !== firmaDeProducto(actual)) {
+    return { ok: false, motivo: "Este producto cambió mientras el asistente pensaba. Vuelve a pedirle la propuesta para que trabaje sobre lo que hay ahora.", rehacer: true };
+  }
+  /* Solo se toman los campos editables, y solo los que traen algo: la propuesta
+     no puede vaciar un campo que no supo rellenar. */
+  const cambios = {};
+  for (const c of EDITABLES) {
+    const v = propuesta[c];
+    if (v === undefined || v === null) continue;
+    if (typeof v === "string" && v.trim() === "") continue;
+    cambios[c] = v;
+  }
+  return editar(actual, cambios, { ...opciones, origen: "asistente",
+    motivo: opciones.motivo || "propuesta del asistente" });
+}

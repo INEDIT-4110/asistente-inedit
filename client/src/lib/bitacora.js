@@ -22,7 +22,22 @@
 
 /* Vocabulario CERRADO de orígenes. Si mañana hay uno nuevo, se añade aquí y la
    batería lo exige: un origen inventado deja la bitácora sin sentido. */
-export const ORIGENES = ["importacion", "edicion-manual", "asistente", "edicion-masiva", "sistema"];
+export const ORIGENES = ["importacion", "edicion-manual", "asistente", "edicion-masiva", "sistema",
+  /* Creación y exportación NO son ediciones, y por eso faltaban: la bitácora
+     nació registrando cambios sobre lo que ya existía. Pero el historial que el
+     dueño quiere leer —«qué pasó con mi catálogo»— incluye lo que nació y lo
+     que salió, y ese pasado no se puede reconstruir después: o se registra
+     desde ya, o se pierde. */
+  "creacion", "exportacion"];
+
+/* Los que representan un CAMBIO de valor y por tanto se pueden revertir. Crear
+   y exportar no: revertir una creación es borrar un producto —que es otra cosa,
+   con su papelera— y una exportación no cambió nada que deshacer. */
+export const REVERTIBLES = ["importacion", "edicion-manual", "asistente", "edicion-masiva", "sistema"];
+export function esRevertible(entrada) {
+  return !!entrada && REVERTIBLES.includes(String(entrada.origen || "").trim())
+    && Array.isArray(entrada.cambios) && entrada.cambios.length > 0;
+}
 export function origenValido(o) { return ORIGENES.includes(String(o || "").trim()); }
 
 export function claveBitacora(wsId) { return "bitacora:" + wsId; }
@@ -119,3 +134,39 @@ export function legible(entrada) {
   const c = (entrada.cambios || []).map((x) => x.campo + ": «" + x.de + "» → «" + x.a + "»").join(" · ");
   return (entrada.nombre || entrada.idInterno) + "  [" + entrada.origen + "]  " + c;
 }
+
+/* ----------------------------------------------------------------------------
+   QUÉ CAMBIÓ DESDE LA ÚLTIMA VEZ (punto H).
+
+   `desde` es una marca de tiempo. Se cuenta por TIPO, no se lista: un panel al
+   abrir el catálogo tiene que leerse de un vistazo; la lista completa ya vive
+   en el historial.
+
+   Sin marca previa devuelve `primeraVez`, y quien llama no muestra nada: un
+   «0 cambios» en la primera visita informa de nada y ocupa sitio.
+---------------------------------------------------------------------------- */
+export function novedadesDesde(bitacora, desde) {
+  const lista = Array.isArray(bitacora) ? bitacora : [];
+  if (!Number.isFinite(desde)) return { primeraVez: true, hay: false };
+  const nuevas = lista.filter((e) => e && Number(e.en) > desde);
+  const por = {};
+  const productos = new Set();
+  for (const e of nuevas) {
+    por[e.origen] = (por[e.origen] || 0) + 1;
+    if (e.idInterno) productos.add(e.idInterno);
+  }
+  return {
+    primeraVez: false,
+    hay: nuevas.length > 0,
+    entradas: nuevas.length,
+    productos: productos.size,
+    creados: por.creacion || 0,
+    exportaciones: por.exportacion || 0,
+    /* Todo lo que no es crear ni exportar es una edición, venga del camino que
+       venga: al dueño le importa que algo cambió, no por qué puerta entró. */
+    ediciones: nuevas.length - (por.creacion || 0) - (por.exportacion || 0),
+    porOrigen: por,
+  };
+}
+
+export function claveUltimaVisita(wsId) { return "config:ultimaVisita:" + wsId; }

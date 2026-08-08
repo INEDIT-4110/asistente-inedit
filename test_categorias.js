@@ -141,6 +141,42 @@
       G.renombrada([], "VIEJA", "NUEVA", []).join() === "NUEVA");
   }
 
+  console.log("— EL REFUERZO DE IN-05-05 NO SE APAGA AL PRIMER DESLIZ —");
+  {
+    const mapa = (p) => p.pares || [];
+    /* Una palabra usada 5 veces igual: se refuerza, como siempre. */
+    const uniforme = Array.from({ length: 5 }, () => ({ pares: [{ palabra: "LECHOZA", abrev: "LE" }] }));
+    ok("una palabra consistente se refuerza", G.abreviaturasFijadas(uniforme, mapa).join() === "LE = LECHOZA");
+    /* El caso medido: 4 con LE y 1 con LC. Antes, esa sola divergencia apagaba
+       el refuerzo y la tanda entera seguía divergiendo. */
+    const conDesliz = [...uniforme, { pares: [{ palabra: "LECHOZA", abrev: "LC" }] }];
+    const r = G.abreviaturasFijadas(conDesliz, mapa);
+    ok("un desliz NO apaga el refuerzo de esa palabra", r.length === 1, r);
+    ok("y se refuerza la mayoritaria, que es el criterio que el catálogo ya tiene", r[0] === "LE = LECHOZA");
+    /* Sin mayoría clara sí sería elegir por el dueño: ahí se calla. */
+    const empate = [{ pares: [{ palabra: "TRASPARENTE", abrev: "TR" }] }, { pares: [{ palabra: "TRASPARENTE", abrev: "TS" }] }];
+    ok("en empate se calla: elegir ahí sí sería decidir por el dueño", G.abreviaturasFijadas(empate, mapa).length === 0);
+    const tresIguales = [{ pares: [{ palabra: "PLASTICA", abrev: "PT" }] }, { pares: [{ palabra: "PLASTICA", abrev: "PT" }] },
+      { pares: [{ palabra: "PLASTICA", abrev: "PC" }] }];
+    ok("dos tercios bastan para saber cuál es el criterio", G.abreviaturasFijadas(tresIguales, mapa)[0] === "PT = PLASTICA");
+  }
+  {
+    const mapa = (p) => p.pares || [];
+    /* El tope antiguo cortaba por POSICIÓN en el catálogo: con 829 productos,
+       palabras enteras no llegaban nunca al prompt. Ahora cae lo que menos se usa. */
+    const muchos = [];
+    for (let i = 0; i < 60; i++) muchos.push({ pares: [{ palabra: "PALABRA" + i, abrev: "P" + i }] });
+    for (let i = 0; i < 30; i++) muchos.push({ pares: [{ palabra: "MUYUSADA", abrev: "MU" }] });
+    const r = G.abreviaturasFijadas(muchos, mapa, 10);
+    ok("con tope, se conserva lo MÁS usado, no lo primero que apareció", r[0] === "MU = MUYUSADA", r.slice(0, 3));
+    ok("y el tope se respeta", r.length === 10);
+    ok("el tope por defecto ya no es 40", G.abreviaturasFijadas(muchos, mapa).length > 40);
+    ok("una palabra corta no se refuerza (no aporta)",
+      G.abreviaturasFijadas([{ pares: [{ palabra: "TEE", abrev: "TE" }] }], mapa).length === 0);
+    ok("un catálogo vacío no revienta", G.abreviaturasFijadas([], mapa).length === 0);
+    ok("y uno nulo tampoco", G.abreviaturasFijadas(null, mapa).length === 0);
+  }
+
   console.log("\nRESULTADO categorías: " + pass + " ✓ / " + fail + " ✗");
   process.exit(fail ? 1 : 0);
 })();

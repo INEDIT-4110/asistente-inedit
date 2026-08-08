@@ -338,3 +338,128 @@ export function pareceConsultaDePrecio(texto) {
   if (/\$\s*[\d.,]+/.test(t) && /(vend|cobr|precio|margen)/.test(t)) return true;
   return false;
 }
+
+/* ----------------------------------------------------------------------------
+   QUÉ ES CADA PARÁMETRO, EN LENGUAJE DE MOSTRADOR (punto D).
+
+   Vive AQUÍ, junto a la definición de los campos, y no suelto en el JSX: así un
+   campo nuevo sin explicación se ve en la revisión del código y no lo descubre
+   el dueño en producción preguntándose qué le están pidiendo.
+
+   Cada uno dice tres cosas, y las tres hacen falta: qué es, por qué importa, y
+   —la que casi nunca se escribe— qué pasa si se deja mal.
+---------------------------------------------------------------------------- */
+export const EXPLICACIONES = {
+  responsableIva: {
+    que: "Si tu negocio le cobra IVA al cliente y lo declara.",
+    porque: "Cambia por completo la cuenta: si eres responsable, el IVA que pagas al proveedor se descuenta; si no, es un costo más.",
+    siFalta: "El precio saldría con un IVA que no cobras, o sin uno que sí debes cobrar.",
+  },
+  ivaVenta: {
+    que: "El porcentaje de IVA que le sumas al cliente. En Colombia casi siempre 19%.",
+    porque: "Es lo que separa el precio que ve el cliente del que te queda a ti.",
+    siFalta: "Se usa el 19% del país. Cámbialo solo si vendes algo con tarifa distinta.",
+  },
+  retefuente: {
+    que: "Lo que algunos clientes te retienen del pago y le entregan a la DIAN a tu nombre.",
+    porque: "No es un costo, pero sí plata que no te entra hoy.",
+    siFalta: "El margen se ve mejor de lo que es en las ventas donde te retienen.",
+  },
+  reteica: {
+    que: "La retención del impuesto municipal de industria y comercio.",
+    porque: "Igual que la anterior: sale de lo que te pagan.",
+    siFalta: "Lo mismo: el margen real es menor de lo que muestra.",
+  },
+  gastosOperativos: {
+    que: "Lo que cuesta tener la tienda abierta —arriendo, servicios, sueldos— como porcentaje de lo que vendes.",
+    porque: "Sin esto, un precio parece que deja ganancia y en realidad no alcanza a pagar el local.",
+    siFalta: "Si lo dejas en cero, el asistente calculará márgenes que no existen.",
+  },
+  margenPiso: {
+    que: "Por debajo de este margen no vendes, aunque el cliente insista.",
+    porque: "Es el número que te protege en una negociación: hasta aquí puedes bajar y ni un peso más.",
+    siFalta: "El asistente no podrá decirte cuándo un descuento te está costando plata.",
+  },
+  margenOptimo: {
+    que: "El margen al que aspiras en condiciones normales.",
+    porque: "Es el punto de partida del cálculo; el piso es el límite, esto es la meta.",
+    siFalta: "Cada producto se calculará con el margen que le pongas a mano, uno por uno.",
+  },
+  limiteBajo: {
+    que: "Hasta qué precio consideras que un producto es «barato» para tu negocio.",
+    porque: "En lo barato el cliente compara centavos; en lo caro compara calidad. La estrategia de precio no es la misma.",
+    siFalta: "El asistente tratará igual un tornillo de $200 y un tanque de $400.000.",
+  },
+  limiteMedio: {
+    que: "Dónde termina el rango medio y empieza lo caro.",
+    porque: "Lo mismo: marca el otro borde.",
+    siFalta: "Igual que el anterior.",
+  },
+  rotacion: {
+    que: "Cuántas veces al año vendes todo lo que tienes de ese producto.",
+    porque: "Algo que rota una vez al año necesita más margen que algo que rota doce: la plata está quieta más tiempo.",
+    siFalta: "Se calculará sin tener en cuenta cuánto tiempo llevas el producto encima.",
+  },
+  merma: {
+    que: "Cuánto se te daña, vence o se rompe, en porcentaje.",
+    porque: "Lo que se pierde lo tiene que pagar lo que sí se vende.",
+    siFalta: "Solo se pregunta en categorías marcadas como perecederas; en el resto no aplica.",
+  },
+  perecedera: {
+    que: "Si los productos de esa categoría se dañan o vencen.",
+    porque: "Es lo que hace que el asistente pregunte por la merma solo donde tiene sentido.",
+    siFalta: "No se te preguntará por merma en esa categoría.",
+  },
+  fleteUnitario: {
+    que: "Lo que cuesta traer UNA unidad hasta tu bodega.",
+    porque: "Es costo del producto tanto como lo que pagaste por él.",
+    siFalta: "El costo real será mayor que el que estás usando para calcular.",
+  },
+  costoSinIva: {
+    que: "Lo que te cobró el proveedor, antes de IVA.",
+    porque: "Es el punto de partida de todo el cálculo.",
+    siFalta: "Sin esto no hay nada que calcular.",
+  },
+  precioMercado: {
+    que: "A cuánto lo vende la competencia, si lo sabes.",
+    porque: "Sirve para contrastar: el asistente te dice si tu precio quedó muy por encima o por debajo.",
+    siFalta: "Es opcional; sin él, el cálculo sigue funcionando.",
+  },
+  margenObjetivo: {
+    que: "El margen que quieres sacarle a ESTE producto.",
+    porque: "Es el que manda sobre el general: sirve para lo que se vende distinto al resto.",
+    siFalta: "Se usa el de la categoría, y si no lo hay, el general del negocio.",
+  },
+  objetivo: {
+    que: "Lo mismo que el margen objetivo, tal como se escribe en la calculadora.",
+    porque: "Es el número desde el que se construye el precio.",
+    siFalta: "Sin margen no hay precio: el asistente lo dirá en vez de inventarse uno.",
+  },
+  ivaProveedor: {
+    que: "El IVA que te cobró el proveedor en su factura.",
+    porque: "Si eres responsable de IVA lo descuentas; si no, es un costo más del producto.",
+    siFalta: "Se asume la tarifa general. Cámbialo si tu proveedor te factura otra.",
+  },
+  toleranciaCierre: {
+    que: "Cuánto puedes bajarte del precio para cerrar una venta en el momento.",
+    porque: "Es el margen de maniobra del que atiende, sin tener que preguntar.",
+    siFalta: "El asistente no podrá decirte hasta dónde negociar sin consultar.",
+  },
+  descMinBase: {
+    que: "El descuento normal que das cuando alguien pide rebaja.",
+    porque: "Tener un número fijo evita que cada quien invente el suyo.",
+    siFalta: "No se calculará un rango de descuento sugerido.",
+  },
+  descMinAmpliado: {
+    que: "El descuento máximo, el que das a un cliente grande o a un pedido grande.",
+    porque: "Es el límite antes de tocar el margen piso.",
+    siFalta: "Igual: sin rango sugerido de descuento.",
+  },
+  descUmbral: {
+    que: "Desde qué monto de compra se justifica el descuento ampliado.",
+    porque: "Separa al que lleva uno del que lleva veinte.",
+    siFalta: "El descuento ampliado se ofrecería igual para cualquier tamaño de venta.",
+  },
+};
+
+export function explicacion(campo) { return EXPLICACIONES[campo] || null; }

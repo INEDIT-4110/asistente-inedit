@@ -29,6 +29,8 @@ import * as Bitacora from "./lib/bitacora.js";
 import * as Estreno from "./lib/estreno.js";
 import * as PrecioFijado from "./lib/precioFijado.js";
 import * as Upsert from "./lib/upsert.js";
+import * as Parecidos from "./lib/parecidos.js";
+import * as Guia from "./lib/guia.js";
 
 /* ============================================================================
    SISTEMA INEDIT — Asistente de Estandarización de Productos · V1
@@ -154,7 +156,7 @@ const RULE_BASE = [
 "REFERENCIA — es el espejo del nombre: sigue EXACTAMENTE su orden, cada segmento en su abreviatura, unidos por guiones, sin vacíos, sin espacios. LONGITUD: por regla, 2 LETRAS elegidas por fonética (las que más suenan en la palabra: BESTER->BS, NOVAFORT->NF, CORRUGADA->CR, PLUS->PL). Se permiten 3 letras SOLO en siglas ya establecidas (PVC, EMT, SCH). Esta regla de 2 letras aplica también a MODELOS y DESCRIPTORES. Si una abreviatura no existe en el diccionario ni en el conocimiento aprendido, propón una de 2 letras y márcala en 'propuestas' como pendiente de aprobación.",
 "VALORES NUMÉRICOS EN LA REFERENCIA (regla obligatoria): en la referencia va SOLO el número, SIN la unidad — la unidad vive en el NOMBRE. Ejemplos: 18W->18, 24W->24, 120CM->120, 16OZ->16 (onzas), 6M->6, 40MM->40, 20A->20, 110V->110, IP65->65, #12->12, E27->27, 66PCS->66. El TONO DE LUZ va SIEMPRE a 2 dígitos, esté o no en la lista del diccionario: 6500K->65, 3000K->30, 1500K->15, 2700K->27. DECIMALES: la coma NUNCA va en la referencia; si el valor tiene unidad menor razonable se sintetiza (1,20M -> 120CM -> 120); si NO la tiene, se conserva el decimal con PUNTO como excepción técnica (1.5W -> 1.5; 0.5A -> 0.5). SÍ se conservan tal cual: fracciones de pulgada (1/2, 3/4), mixtas (1/1/2), rangos con barra (4/20, 160/400), medidas compuestas (6x1, 2x14, 3x8+8) y códigos técnicos donde la letra es parte del código y no una unidad (T5, T8, S8, SN8, 2835, 5050, SCH40, GU10, E27 en rosca -> 27). Esto es lo que hace el propio sistema: la cinta LED CL-2835-65-12-5-AD-30 lleva 12 (de 12V) y 5 (de 5M), sin unidades.",
 "CARACTERES DE LA REFERENCIA: letras A-Z CON LA Ñ CONSERVADA (UÑA -> UÑ; la Ñ es una letra propia del español y el sistema la respeta), SIN tildes (LÁMPARA -> LM, sin tilde), dígitos 0-9, guion (-), barra (/) contextual (fracción 1/2 o rango 4/20 — el producto decide), guion bajo (_) SOLO para el número mixto, x de medidas compuestas (6x1) y el + de calibres compuestos de cable (3x8+8). El punto SOLO como decimal técnico (1.5). Nada de espacios, comas, comillas ni otros símbolos.",
-"NÚMERO MIXTO (IN-05-07): un entero con fracción es UNA sola medida y se escribe <entero>_<numerador>/<denominador>. 2\"1/2 (dos pulgadas y media) -> 2_1/2. 1\"1/2 -> 1_1/2. NO se escribe 2/1/2: la barra ya significa fracción (1/2) y rango (4/20), y una tercera lectura la vuelve ambigua. El guion bajo se reserva para esto y no se usa en ningún otro sitio de la referencia. Referencias antiguas con la forma 1/1/2 se siguen leyendo sin corregirlas, pero TODA referencia nueva usa el guion bajo.",
+"NÚMERO MIXTO (IN-05-07) — UNA sola medida, en el NOMBRE y en la REFERENCIA. EN EL NOMBRE se escribe <entero>\" <numerador>/<denominador>: el símbolo de pulgadas pegado al entero y UN ESPACIO antes de la fracción. Se escribe 1\" 1/4, 2\" 1/2, 7\" 1/4. NO se escribe 1 1/4 (sin pulgadas: no se sabe de qué medida se habla), NI 1\"1/4 pegado, NI 11/4. EN LA REFERENCIA se escribe <entero>_<numerador>/<denominador>, con GUION BAJO: 1\" 1/4 -> 1_1/4; 2\" 1/2 -> 2_1/2; 7\" 1/4 -> 7_1/4. RECONOCE COMO NÚMERO MIXTO todas estas formas de entrada, vengan como vengan: «2\" 1/2», «2\"1/2», «2 1/2», «2-1/2», «2 1/2\"». Todas significan lo mismo y todas producen 2_1/2. LO QUE NUNCA SE HACE: pegar el entero a la fracción (1 1/2 -> 11/2 dice ONCE MEDIOS, es otro producto), ni separarlos con guion (1-1/2: el guion ya separa segmentos de la referencia, así que BJ-1-1/2-X-3/4 no se puede leer; con guion bajo, BJ-1_1/2-X-3/4 sí), ni escribir 2/1/2 (la barra ya significa fracción y rango; una tercera lectura la vuelve ambigua). El guion bajo se reserva para esto y no se usa en ningún otro sitio de la referencia. Referencias antiguas con otras formas se siguen leyendo sin corregirlas, pero TODA referencia nueva usa el guion bajo.",
 "NOMBRE REPETIDO — PREGUNTA, NO SUPONGAS: si el producto que estás construyendo tiene el MISMO nombre que otro ya procesado en esta lista o ya presente en el catálogo, y NO puedes demostrar que sean el mismo, NO son el mismo producto cargado dos veces. Cuentan como 'no puedes demostrarlo' los TRES casos, no solo el primero: (a) los precios están y son DISTINTOS; (b) UNO trae precio y el OTRO NO — la ausencia de un dato no prueba que sean iguales, así que también se pregunta; (c) ninguno trae precio pero algo más los separa (SKU distinto, categoría distinta). En cualquiera de los tres: son dos productos a los que les falta el dato que los diferencia (la cédula, el material, el diámetro real, la marca). NO inventes una referencia con confianza —chocaría con la del otro y el estándar la rechazaría por unicidad—: responde estado 'pregunta' con dimensionFaltante 'diferenciador_nombre_repetido', di cuál es el otro producto y su precio, y pregunta qué los distingue. Ejemplo real: BUJE 2\"x1\"1/2 a $2.000 y a $16.800 son dos bujes distintos, no un error de carga.",
 "",
 "DICCIONARIO BASE (negocio Eléctricos) — Producto base: AB Abrazadera, AD Adaptador, AL Alambre, AM Amarre, AP Aplique LED, BA Bala LED, BK Breaker, BL Bombillo LED, BI Bombillo incandescente, BS Base, BT Bisturí, CA Canaleta, CB Cable, CJ Caja, CL Cinta LED, CN Conector, CP Capacete, CT Cinta aislante, CU Curva conduit, CV Clavija, DE Ducha eléctrica, EP Espiral, ET Extensión, EX Extractor, IT Interruptor, LL Lámpara LED, LD Lámpara decorativa, LM Lámpara de mesa, MB Mini bala LED, MD Medidor, ML Módulo LED, MT Multitoma, PF Perfil, PI Pila, PL Panel LED, PR Portalámparas, PY Proyector, RG Regleta LED, RI Riel, RL Reflector, SN Sensor, SR Spot riel, SS Spot sobreponer, SW Switch (componente), TA Tablero, TB Tubo conduit, TL Tubo LED, TM Toma, TP Tapa, UN Unión, VR Varilla.",
@@ -507,7 +509,22 @@ export default function App({ onSalir }) {
   const [aprendizaje, setAprendizaje] = useState({ dict: {}, sin: {} });
   const [aviso, setAviso] = useState(null);
   const [narrow, setNarrow] = useState(false);
+  /* PUNTO L. El catálogo YA era colapsable —familias y categorías, con su
+     conteo—; lo que no hacía era usarlo: arrancaba TODO expandido, así que
+     abrirlo con 826 productos pintaba 826 filas de golpe. Eso es lo que lo
+     volvía agotador, no la falta de jerarquía.
+     Con un catálogo pequeño se sigue viendo entero: colapsar 12 productos sería
+     esconder lo que cabe en pantalla. */
   const [colapsadas, setColapsadas] = useState({});
+  const CATALOGO_GRANDE = 60;
+  const [filtroPendiente, setFiltroPendiente] = useState(null);
+  const [ultimaVisita, setUltimaVisita] = useState(null);   // punto H
+  /* Punto A · edición asistida en curso: { idInterno, firma }. La firma es del
+     estado de partida; si el producto cambia mientras el chat piensa, no se
+     aplica sobre algo que ya no existe. */
+  const [editAsistida, setEditAsistida] = useState(null);
+  const [previaEdicion, setPreviaEdicion] = useState(null);  // antes/después antes de confirmar
+  const [verGuia, setVerGuia] = useState(null);   // punto C: null | id de tarea
   const [editId, setEditId] = useState(null);
   const [editData, setEditData] = useState(null);
   const [delId, setDelId] = useState(null);
@@ -574,6 +591,14 @@ export default function App({ onSalir }) {
   const [masiva, setMasiva] = useState(null);             // { filtro, cambios, plan, motivo } edicion por grupo
   const [planImport, setPlanImport] = useState(null);     // { plan, filas, aplicando } vista previa de la importacion
   const [confirmarPrecio, setConfirmarPrecio] = useState(null); // { prod, plan, registro } precio protegido
+  /* Precio, cantidad y categoría que traía la fila del archivo del producto que
+     se está resolviendo en el chat. Sin esto, resolver una pendiente en el chat
+     tiraba lo que el dueño ya había escrito en su Excel. */
+  const [datosDeFila, setDatosDeFila] = useState(null);
+  /* Aviso de productos parecidos al crear. `parecidosVistos` recuerda que ya se
+     mostró para ESTA propuesta: se avisa una vez y se deja decidir. */
+  const [avisoParecidos, setAvisoParecidos] = useState(null);
+  const [parecidosVistos, setParecidosVistos] = useState(false);
   const [propuestaChat, setPropuestaChat] = useState(null); // { categoria, familia, gemela } en el chat     // pulso de "Guardado ✓" del auto-guardado
   const [uso, setUso] = useState(null);                // { ok, usadas, techo, restantes } | { ok:false }
   const [usados, setUsados] = useState(0);             // productos creados en ESTA sesión
@@ -755,6 +780,13 @@ export default function App({ onSalir }) {
          Va aislada y sin `await`: el catálogo ya está en pantalla y su fallo no
          puede quitarlo. */
       migrarIds(id, items, vigente);
+      /* Se colapsa por FAMILIA al entrar: se ve el mapa del catálogo —cuántas
+         familias, cuántos productos en cada una— y se abre la que interesa. */
+      if (items.length > CATALOGO_GRANDE) {
+        const cerradas = {};
+        for (const f of new Set(items.map((p) => (p.familia || "SIN FAMILIA").toUpperCase()))) cerradas["F:" + f] = true;
+        setColapsadas(cerradas);
+      } else setColapsadas({});
     } catch (e) { if (vigente()) setCatalogo([]); }
     if (!vigente()) return;
     const ap = { dict: {}, sin: {} };
@@ -847,6 +879,20 @@ export default function App({ onSalir }) {
       const vb = gb && gb.value ? JSON.parse(gb.value) : null;
       setBitacora(Array.isArray(vb) ? vb : []);
     } catch (e) { setBitacora([]); }
+    /* PUNTO H · la marca de la última visita. Se lee al entrar y se escribe al
+       SALIR del catálogo, no al entrar: escribiéndola al entrar, el panel se
+       vaciaría antes de que nadie llegara a leerlo. */
+    try {
+      const gv = await storage.get(Bitacora.claveUltimaVisita(id));
+      setUltimaVisita(gv && gv.value ? JSON.parse(gv.value).en : null);
+    } catch (e) { setUltimaVisita(null); }
+    /* PUNTO H · la marca de la última visita. Se lee al entrar y se escribe al
+       SALIR del catálogo, no al entrar: escribiéndola al entrar, el panel se
+       vaciaría antes de que nadie llegara a leerlo. */
+    try {
+      const gv = await storage.get(Bitacora.claveUltimaVisita(id));
+      setUltimaVisita(gv && gv.value ? JSON.parse(gv.value).en : null);
+    } catch (e) { setUltimaVisita(null); }
     /* Del estreno solo se lee lo único que no se puede deducir: si lo escondió. */
     try {
       const ge = await storage.get(Estreno.claveEstreno(id));
@@ -946,6 +992,12 @@ export default function App({ onSalir }) {
   function nuevaConversacion(w) {
     setChat([{ from: "asistente", text: saludo(w), opciones: [] }]);
     setMessages([]); setProducto(null); setPropuestas([]); setValidacion(null); setInput("");
+    /* Los datos del archivo son de UNA pendiente concreta: empezar otra
+       conversación no puede heredarlos, o el precio de una línea acabaría en
+       el producto de otra. */
+    setDatosDeFila(null);
+    setAvisoParecidos(null); setParecidosVistos(false);
+    setEditAsistida(null); setPreviaEdicion(null);
   }
   function cambiarNegocio(id) {
     const w = workspaces.find((x) => x.id === id); if (!w) return;
@@ -1422,6 +1474,22 @@ export default function App({ onSalir }) {
 
   async function confirmar() {
     if (!producto || !validacion || !validacion.ok) return;
+    /* PUNTO A · si esto es una EDICIÓN asistida, no se crea nada: se actualiza
+       el producto de partida, por su ID, con la misma puerta que la edición
+       manual — y siempre con el antes/después delante. */
+    if (editAsistida) {
+      const actual = catalogo.find((p) => String(p.idInterno) === String(editAsistida.idInterno));
+      if (!actual) { setAviso({ tipo: "err", texto: "El producto que estabas editando ya no está en el catálogo." }); setEditAsistida(null); return; }
+      const r = Edicion.planearEdicionAsistida(actual, producto, {
+        catalogo, validar, avisosDe: advertenciasRef, firma: editAsistida.firma });
+      if (!r.ok) {
+        setAviso({ tipo: "err", texto: r.motivo });
+        if (r.rehacer) setEditAsistida({ ...editAsistida, firma: Edicion.firmaDeProducto(actual) });
+        return;
+      }
+      setPreviaEdicion({ tipo: "asistida", actual, resultado: r });
+      return;
+    }
     /* ══ COMPUERTA DE CATEGORÍAS, también en el chat ══
        La regla es del sistema, no del lote: ninguna categoría entra al
        vocabulario sin aprobación. Aquí se resuelve EN EL MOMENTO (hay una
@@ -1438,6 +1506,14 @@ export default function App({ onSalir }) {
     /* Si existe con otra ortografía, se usa la ya fijada (no se crea variante). */
     const equivChat = Cat.categoriaEquivalente(catalogo, catAprobadas, producto.categoria);
     if (equivChat && equivChat !== producto.categoria) producto.categoria = equivChat;
+    /* ¿HAY YA ALGO PARECIDO? Avisa, no bloquea: quien crea el producto sabe
+       cosas que el catálogo no. Se muestra UNA vez —si vuelve a confirmar, se
+       entiende que ya miró—, porque un aviso que hay que despachar dos veces
+       para la misma decisión es el que se aprende a ignorar. */
+    if (!parecidosVistos) {
+      const similares = Parecidos.parecidosDe(producto, catalogo);
+      if (similares.length) { setAvisoParecidos({ similares, nombre: producto.nombre }); return; }
+    }
     /* ANTES: la escritura y el aprendizaje compartían un mismo `try`. Si el
        aprendizaje lanzaba, el banner decía «No pude guardar el producto» aunque
        el producto YA estaba escrito y ya aparecía en el catálogo; además
@@ -1446,12 +1522,19 @@ export default function App({ onSalir }) {
        porque `validacion` se calculó contra el catálogo viejo y la referencia
        repetida ya no se comprobaba. Un fallo del aprendizaje acababa en un
        producto duplicado. Ahora escribir y aprender no comparten destino. */
+    /* La cantidad del archivo se inyecta ANTES de escribir, igual que en el
+       lote: es un campo del producto, no un ajuste posterior. */
     const r = await guardarProducto({
-      wsId, producto, propuestas,
-      escribir: escribirProducto, aprender: aprenderDe(), avisosDe: advertenciasRef,
+      wsId, producto: datosDeFila ? inyectarCantidadInicial({ ...producto }, datosDeFila) : producto,
+      propuestas, escribir: escribirProducto, aprender: aprenderDe(), avisosDe: advertenciasRef,
     });
     if (!r.guardado) { setAviso({ tipo: "err", texto: r.motivo }); return; }
     setCatalogo([r.item, ...catalogo]);
+    /* La creación entra en la historia. Va aislada, tras la escritura: el
+       producto ya existe y un fallo aquí no puede desmentirlo. */
+    { const a = Bitacora.anotar({ idInterno: r.item.idInterno, referencia: r.item.referencia, nombre: r.item.nombre,
+        cambios: [{ campo: "creado", de: "", a: r.item.nombre }], origen: "creacion", motivo: "creado en el chat" });
+      if (a.ok) anotarEnBitacora(a.entrada); }
     /* Consumo: el contador de SESION sube con cada producto creado aqui, y la
        cuota del dia se vuelve a preguntar al servidor (no se estima restando). */
     setUsados((n) => n + 1);
@@ -1459,13 +1542,30 @@ export default function App({ onSalir }) {
     /* Vía 2: se ofrece calcular el precio SOLO tras un guardado exitoso — no se
        ofrece ponerle precio a algo que no se guardó — y solo si el plan incluye
        la calculadora. El ofrecimiento no escribe nada por su cuenta. */
-    if (puede(planDe(empresaIdDe(ws)).plan, "calculadora")) {
+    /* EL PRECIO DEL ARCHIVO, SI LO TRAÍA. Es el paso que este camino se saltaba:
+       el lote lo aplica y la compuerta también, pero una pendiente resuelta en
+       el chat perdía el PRECIO_VENTA que el dueño ya había escrito en su Excel.
+       Va aislado —el producto ya está guardado— y solo se ofrece la calculadora
+       cuando la fila NO traía precio: ofrecer calcular lo que ya tiene precio es
+       invitar a pisarlo. */
+    let precioDelArchivo = false;
+    if (datosDeFila) {
+      try {
+        const reg = {};
+        await aplicarPrecioDeFila(r.item, datosDeFila, reg, null);
+        precioDelArchivo = reg.estadoPrecio === "importado" || reg.precio > 0;
+      } catch (e) { /* el producto ya está escrito; el precio se puede poner luego */ }
+      setDatosDeFila(null);
+    }
+    if (!precioDelArchivo && puede(planDe(empresaIdDe(ws)).plan, "calculadora")) {
       setOfrecerPrecio({ id: r.item.id, nombre: r.item.nombre, categoria: r.item.categoria });
     }
     /* Fase 6: ofrecer el conteo inicial — SOLO aquí, en el chat interactivo.
        El lote NUNCA pregunta cantidad (lo toma de la columna CANTIDAD_INICIAL).
-       Opcional: si no responde, el producto queda SIN DATO de inventario. */
-    setOfrecerCantidad({ id: r.item.id, nombre: r.item.nombre });
+       Si la fila ya la traía, no se pregunta: el dato ya está. */
+    if (!(datosDeFila && String(datosDeFila.cantidadInicial || "").trim())) {
+      setOfrecerCantidad({ id: r.item.id, nombre: r.item.nombre });
+    }
     setAviso({ tipo: "ok", texto: "Guardado en " + ws.submarca + ": " + r.item.nombre + " (" + r.item.referencia + ")."
       + (r.aprendio ? (r.aprendizajeGuardado
           ? " El negocio aprendió nuevas abreviaturas/sinónimos."
@@ -1529,31 +1629,147 @@ export default function App({ onSalir }) {
     }
   }
 
+  /* PUNTO E · REVERTIR UNA ACCIÓN PUNTUAL DEL HISTORIAL.
+
+     La bitácora ya guardaba el valor anterior de cada campo; exponerlo como
+     botón es lo único que faltaba. Revertir NO borra la entrada original: añade
+     una nueva. Una bitácora que se puede editar no sirve para nada.
+
+     Y no es un atajo: pasa por `Edicion.editar`, así que la revisión y la
+     unicidad de referencia se aplican igual. El historial no es una puerta
+     trasera al catálogo. */
+  async function revertirEntrada(entrada) {
+    if (!Bitacora.esRevertible(entrada)) {
+      setAviso({ tipo: "err", texto: "Esa acción no se puede revertir: crear un producto se deshace desde la papelera, y una exportación no cambió nada." });
+      return;
+    }
+    const actual = catalogo.find((p) => String(p.idInterno) === String(entrada.idInterno));
+    if (!actual) {
+      setAviso({ tipo: "err", texto: "Ese producto ya no está en el catálogo. Si lo mandaste a la papelera, restáuralo antes de revertir." });
+      return;
+    }
+    /* Se avisa si el producto cambió DESPUÉS: revertir esto deshace solo ESTE
+       cambio, no los posteriores, y quien lo pulsa tiene que saberlo. */
+    const posteriores = Bitacora.historialDe(bitacora, entrada.idInterno).filter((e) => e.en > entrada.en).length;
+    const inversos = Bitacora.cambiosInversos(entrada);
+    const cambios = {};
+    for (const c of inversos) cambios[c.campo] = c.a === "" ? null : c.a;
+    const r = Edicion.editar(actual, cambios, { catalogo, validar, avisosDe: advertenciasRef,
+      origen: "sistema", motivo: "revertido desde el historial" + (posteriores ? " (había " + posteriores + " cambios posteriores)" : "") });
+    if (!r.ok) {
+      setAviso({ tipo: "err", texto: r.sinCambio ? "Ese cambio ya estaba deshecho." : "No se puede revertir: " + r.motivo });
+      return;
+    }
+    try {
+      await storage.set(claveProducto(wsId, r.producto.id), JSON.stringify(r.producto));
+      setCatalogo(catalogo.map((p) => (p.id === r.producto.id ? r.producto : p)));
+      await anotarEnBitacora(r.entrada);
+      setAviso({ tipo: "ok", texto: "Revertido: " + r.cambios.map((c) => c.campo).join(", ")
+        + (posteriores ? ". Ojo: este producto tenía " + posteriores + " cambios posteriores, que siguen aplicados." : ".") });
+    } catch (e) { setAviso({ tipo: "err", texto: "No pude revertir." }); }
+  }
+
+  /* La marca se escribe al DEJAR el catálogo, no al entrar. Escribiéndola al
+     entrar, el panel de «qué cambió» se vaciaría en el mismo instante en que
+     alguien fuera a leerlo — y el dato que quiere es justo el de antes. */
+  function marcarVisitaSiSalgo() {
+    if (vista !== "catalogo") return;
+    const en = Date.now();
+    setUltimaVisita(en);
+    storage.set(Bitacora.claveUltimaVisita(wsId), JSON.stringify({ en }))
+      .catch(() => { /* se volverá a ver el mismo resumen: no es grave */ });
+  }
+
+  /* PUNTO F · marcar que un producto ya está en el ERP. Se pone la FECHA, no un
+     sí/no: con la fecha, un producto que se edite después vuelve a aparecer como
+     pendiente solo. Un booleano diría «ya está» de algo que cambió. */
+  async function marcarReplicado(p, replicado) {
+    const item = { ...p };
+    if (replicado) item.replicadoEn = Date.now(); else delete item.replicadoEn;
+    try {
+      await storage.set(claveProducto(wsId, item.id), JSON.stringify(item));
+      setCatalogo(catalogo.map((x) => (x.id === item.id ? item : x)));
+    } catch (e) { setAviso({ tipo: "err", texto: "No pude marcarlo." }); }
+  }
+
   function abrirEdicion(p) { setEditId(p.id); setEditData({ ...p }); }
+
+  /* PUNTO A · EDITAR CON EL ASISTENTE. Se abre el chat con el producto cargado
+     POR SU ID —nunca por referencia, que es lo que el asistente reescribe— y se
+     firma el estado de partida. */
+  function abrirEdicionAsistida(p) {
+    if (!p.idInterno) { setAviso({ tipo: "err", texto: "Ese producto no tiene ID permanente todavía; recarga el negocio e inténtalo de nuevo." }); return; }
+    setEditAsistida({ idInterno: p.idInterno, firma: Edicion.firmaDeProducto(p) });
+    setVista("crear");
+    setChat([{ from: "asistente", text: "Vamos a corregir «" + p.nombre + "». Dime qué hay que cambiar y lo reconstruyo con el estándar.", opciones: [] }]);
+    setMessages([{ role: "user", content: "Corrige este producto: " + JSON.stringify({
+      nombre: p.nombre, referencia: p.referencia, categoria: p.categoria, familia: p.familia,
+      marca: p.marca, modelo: p.modelo, uso: p.uso }) }]);
+    setProducto(null); setValidacion(null); setPropuestas([]);
+  }
   async function guardarEdicion() {
     const actual = catalogo.find((p) => p.id === editId);
     if (!actual) { setAviso({ tipo: "err", texto: "Ese producto ya no está en el catálogo." }); return; }
     /* Lo que el formulario propone, campo a campo. `Edicion.editar` decide qué
        cambió de verdad, revisa la colisión y arma la entrada de bitácora; aquí
        solo se limpia lo que esta puerta sabe limpiar. */
-    const propuesta = { ...editData, enlace: urlSegura(editData.enlace), nombre: limpiarNombre(editData.nombre) };
+    /* `__precio` es del formulario, no del producto: vive en su propia clave. */
+    const { __precio, ...datosProducto } = editData;
+    const propuesta = { ...datosProducto, enlace: urlSegura(editData.enlace), nombre: limpiarNombre(editData.nombre) };
     const cambios = {};
     for (const c of Edicion.EDITABLES) if (propuesta[c] !== undefined) cambios[c] = propuesta[c] === "" ? null : propuesta[c];
+
+    /* El precio va por su propia clave, no dentro del producto (ver precio.js),
+       así que se guarda aparte y ANTES: si falla, no se ha tocado el producto.
+       Nace protegido para que una recalculada posterior pregunte en vez de
+       pisarlo. */
+    if (editData.__precio !== undefined) {
+      const antes = String((precios[actual.id] && precios[actual.id].precioFinal) || "");
+      const ahora = String(editData.__precio || "").trim();
+      if (ahora !== antes) {
+        const pv = Precio.parsearMonto(ahora);
+        if (!ahora) { setAviso({ tipo: "err", texto: "Para quitar el precio, usa la papelera del producto: dejarlo en blanco no lo borra." }); return; }
+        if (!pv.ok || pv.vacio || !(pv.valor > 0)) { setAviso({ tipo: "err", texto: "Ese precio no es un número mayor que cero." }); return; }
+        const reg = PrecioFijado.registroDelDueno({ idProducto: actual.id, precio: pv.valor, motivo: "editado a mano" });
+        if (!reg.ok) { setAviso({ tipo: "err", texto: reg.motivo }); return; }
+        try {
+          await escribirProducto(Precio.clavePrecio(wsId, actual.id), JSON.stringify(reg.registro));
+          setPrecios((p) => ({ ...p, [actual.id]: reg.registro }));
+          const a = Bitacora.anotar({ idInterno: actual.idInterno, referencia: actual.referencia, nombre: actual.nombre,
+            cambios: [{ campo: "precio", de: antes, a: String(pv.valor) }], origen: "edicion-manual", motivo: "precio editado a mano" });
+          if (a.ok) await anotarEnBitacora(a.entrada);
+        } catch (e) { setAviso({ tipo: "err", texto: "No pude guardar el precio." }); return; }
+      }
+    }
 
     const r = Edicion.editar(actual, cambios, {
       catalogo, validar, avisosDe: advertenciasRef, origen: "edicion-manual",
     });
     if (!r.ok) {
-      if (r.sinCambio) { setEditId(null); setEditData(null); setAviso({ tipo: "ok", texto: "No había nada que cambiar." }); return; }
+      if (r.sinCambio) { setEditId(null); setEditData(null); setAviso({ tipo: "ok", texto: "Listo." }); return; }
       setAviso({ tipo: "err", texto: "No se puede guardar: " + r.motivo });
       return;
     }
+    /* PUNTO A · el antes/después es OBLIGATORIO en los dos caminos. Antes, el
+       formulario manual guardaba directo: se corregía un campo y no había forma
+       de ver qué más se movía con él. */
+    setPreviaEdicion({ tipo: "manual", actual, resultado: r });
+  }
+
+  /* Escribe lo que se acaba de ver. Uno solo para los dos caminos: si cada uno
+     escribiera por su lado volverían a divergir, que es de lo que va la
+     lección 1 de todo este ciclo. */
+  async function aplicarEdicionVista() {
+    if (!previaEdicion) return;
+    const r = previaEdicion.resultado;
     try {
       // Solo se comparte cómo se deletrea la clave; la escritura, el manejo de
       // errores y el mensaje siguen siendo de esta puerta.
       await storage.set(claveProducto(wsId, r.producto.id), JSON.stringify(r.producto));
       setCatalogo(catalogo.map((p) => (p.id === r.producto.id ? r.producto : p)));
-      setEditId(null); setEditData(null);
+      setEditId(null); setEditData(null); setPreviaEdicion(null);
+      const asistida = previaEdicion.tipo === "asistida";
+      if (asistida) { setEditAsistida(null); nuevaConversacion(ws); }
       const obs = (r.observaciones || []).length;
       setAviso({ tipo: "ok", texto: "Producto actualizado." + (obs ? " Quedó con " + obs + (obs === 1 ? " observación." : " observaciones.") : "") });
       await anotarEnBitacora(r.entrada);          // aislado: ya está guardado
@@ -1586,7 +1802,10 @@ export default function App({ onSalir }) {
      escribir el valor a que esté aplicado. */
   function planearMasiva() {
     if (!masiva) return;
-    const filtro = { [masiva.por]: masiva.valor };
+    /* Si viene de un hallazgo, el grupo son ESOS productos y no una categoría:
+       el hallazgo ya los eligió, y volver a filtrar por categoría metería
+       productos sanos en la corrección. */
+    const filtro = masiva.idsDeAuditoria ? { ids: masiva.idsDeAuditoria } : { [masiva.por]: masiva.valor };
     const cambios = { [masiva.campo]: masiva.nuevo };
     const plan = Edicion.planearMasiva(catalogo, filtro, cambios, { validar, avisosDe: advertenciasRef });
     setMasiva((m) => ({ ...m, filtro, cambios, plan }));
@@ -1797,9 +2016,18 @@ export default function App({ onSalir }) {
   }
   /* Exportar devuelve el ID de cada producto. Sin él, el archivo que sale no
      sirve para volver a entrar: cada fila se leería como un producto nuevo. */
-  function exportar(soloFamilia) {
+  function exportar(soloFamilia, desde) {
     let items = catalogo;
     if (soloFamilia) items = catalogo.filter((p) => (p.familia || "SIN FAMILIA").toUpperCase() === soloFamilia);
+    /* PUNTO J · «modificado desde…». Reconciliar con el ERP no debería obligar a
+       comparar 826 filas cada vez que cambia una. Solo funciona porque la
+       columna ID viaja en el export: un archivo parcial reimportado encuentra
+       su producto en vez de crear duplicados. */
+    if (Number.isFinite(desde)) items = items.filter((p) => Number(p.guardadoEn || 0) > desde);
+    if (Number.isFinite(desde) && !items.length) {
+      setAviso({ tipo: "ok", texto: "No hay productos modificados desde esa fecha: no hay nada que reconciliar." });
+      return;
+    }
     if (!items.length) { setAviso({ tipo: "err", texto: "No hay productos para exportar." }); return; }
     /* Fase 6: la columna Cantidad distingue SIN DATO (celda vacía) de confirmado
        en 0 — no mostrar como conteo confirmado lo que nunca se registró. */
@@ -1814,6 +2042,13 @@ export default function App({ onSalir }) {
       CANTIDAD_INICIAL: Inventario.tieneDato(p.cantidad) ? p.cantidad : "",
       OBSERVACIONES: (p.observaciones || []).map((o) => o.texto).join(" · "),
     }));
+    /* Qué salió y cuándo. Sin esto, «exportar modificado desde…» (punto J) no
+       tiene desde cuándo contar, y el historial no puede decir qué se envió al
+       ERP — que es justo lo que evita que las dos bases se desalineen. */
+    { const a = Bitacora.anotar({ idInterno: "catalogo", nombre: soloFamilia || "todo el catálogo",
+        cambios: [{ campo: "exportado", de: "", a: items.length + " productos" }], origen: "exportacion",
+        motivo: soloFamilia ? "familia " + soloFamilia : "catálogo completo" });
+      if (a.ok) anotarEnBitacora(a.entrada); }
     /* El archivo que SALE no es la plantilla que ENTRA: lleva además la
        referencia ya construida y lo que quedó por revisar. Las dos columnas de
        más no estorban al volver a entrar —el lector ignora lo que no conoce— y
@@ -1847,26 +2082,61 @@ export default function App({ onSalir }) {
         return;
       }
       if (!filas.length) { setAviso({ tipo: "err", texto: "El archivo no trae ninguna fila con datos." }); return; }
-      const plan = Upsert.planear(filas, catalogo, {
-        validarDuro: validar, avisosDe: advertenciasRef,
-        /* La compuerta: una categoría que este negocio no tiene no entra por
-           subir un archivo. Las filas quedan retenidas, no perdidas. */
-        admitida: (c) => Cat.categoriaAdmitida(catalogo, catAprobadas, c),
-        /* Y la ortografía ya fijada manda sobre la del archivo: un archivo que
-           trae la categoría sin tilde no está pidiendo otra categoría, es la
-           misma escrita peor. Sin esto, reimportar deshacía un renombre en
-           silencio. Para la familia se busca en el propio catálogo, que es
-           donde vive su ortografía —no hay lista de familias aprobadas—. */
-        fijada: (campo, v) => {
-          if (campo === "categoria") return Cat.categoriaEquivalente(catalogo, catAprobadas, v) || v;
-          const k = claveComparacion(v);
-          return catalogo.map((p) => p && p[campo]).find((x) => x && claveComparacion(x) === k) || v;
-        },
-      });
-      setPlanImport({ plan, filas, aplicando: false });
+      setPlanImport({ plan: planDeImportacion(filas, catAprobadas), filas, aprobadas: catAprobadas, aplicando: false });
     };
     reader.readAsArrayBuffer(file);
     e.target.value = "";
+  }
+
+  /* El plan se REHACE cada vez que el dueño aprueba una categoría, en vez de
+     dejar las filas retenidas en una cola aparte.
+
+     EL BUG QUE ESTO CIERRA: el resumen decía «33 esperando que apruebes su
+     categoría» y el panel de aprobación salía vacío, porque eran DOS FUENTES
+     distintas —el resumen contaba `plan.resumen.pendientes` del upsert y el
+     panel leía `lote.resultados.pendientes`, la cola del lote de IA— y nadie
+     las conectó. Peor: al cerrar el plan, esas 33 filas se descartaban sin
+     dejar rastro.
+
+     La solución no es sincronizar las dos colas: es no tener la segunda. Las
+     categorías se deciden AQUÍ, con el archivo delante, y el plan se recalcula.
+     Dos fuentes no se pueden desincronizar si solo hay una. */
+  function planDeImportacion(filas, aprobadas) {
+    return Upsert.planear(filas, catalogo, {
+      validarDuro: validar, avisosDe: advertenciasRef,
+      /* La compuerta: una categoría que este negocio no tiene no entra por
+         subir un archivo. Las filas quedan retenidas, no perdidas. */
+      admitida: (c) => Cat.categoriaAdmitida(catalogo, aprobadas, c),
+      /* Y la ortografía ya fijada manda sobre la del archivo: un archivo que
+         trae la categoría sin tilde no está pidiendo otra categoría, es la
+         misma escrita peor. Sin esto, reimportar deshacía un renombre en
+         silencio. Para la familia se busca en el propio catálogo, que es
+         donde vive su ortografía —no hay lista de familias aprobadas—. */
+      fijada: (campo, v) => {
+        if (campo === "categoria") return Cat.categoriaEquivalente(catalogo, aprobadas, v) || v;
+        const k = claveComparacion(v);
+        return catalogo.map((p) => p && p[campo]).find((x) => x && claveComparacion(x) === k) || v;
+      },
+    });
+  }
+
+  /* Aprobar una categoría desde la vista previa: entra al vocabulario y el plan
+     se recalcula al instante, así el dueño VE cómo las filas retenidas pasan a
+     entrar. Se persiste de una vez —no al aplicar— porque aprobar vocabulario
+     es una decisión suya, valga o no la importación que la destapó. */
+  async function aprobarCategoriaEnImport(categoria, fusionarCon) {
+    if (!planImport) return;
+    const destino = String(fusionarCon || categoria).trim();
+    const aprobadas = Cat.conAprobada(planImport.aprobadas || catAprobadas, destino);
+    /* Si el dueño la fusiona con una existente, las filas del archivo tienen que
+       llevar la categoría de DESTINO, no la que traían. */
+    const filas = fusionarCon
+      ? planImport.filas.map((f) => (claveComparacion(f.categoria) === claveComparacion(categoria) ? { ...f, categoria: destino } : f))
+      : planImport.filas;
+    setCatAprobadas(aprobadas);
+    setPlanImport({ ...planImport, filas, aprobadas, plan: planDeImportacion(filas, aprobadas) });
+    try { await storage.set(Cat.claveCategorias(wsId), JSON.stringify({ aprobadas })); }
+    catch (e) { setAviso({ tipo: "err", texto: "La categoría se aprobó en pantalla pero no se pudo guardar; reintenta." }); }
   }
 
   /* Aplica lo que se vio en la vista previa. Los nuevos nacen por la puerta
@@ -1919,12 +2189,26 @@ export default function App({ onSalir }) {
     let txt = nuevos.length + " productos nuevos · " + actualizados.length + " actualizados";
     if (r.sinCambio) txt += " · " + r.sinCambio + " ya estaban igual";
     if (r.observados) txt += " · " + r.observados + " con algo que revisar";
-    if (r.pendientes) txt += " · " + r.pendientes + " esperando que apruebes su categoría";
     if (r.rechazados) txt += " · " + r.rechazados + " no entraron";
     if (fallos.length) txt += ". " + fallos.length + " no se pudieron guardar (la base no respondió): vuelve a importarlos.";
+
+    /* LO RETENIDO NO SE CIERRA. Antes, aplicar hacía `setPlanImport(null)` y las
+       filas que esperaban aprobación de categoría se descartaban sin traza —el
+       resumen las contaba y ya no existían en ninguna parte—. Ahora el modal
+       SIGUE ABIERTO con lo que falta: el archivo ya se leyó, las filas están en
+       memoria, y quedan a un clic de entrar en cuanto se decida su categoría. */
+    if (r.pendientes) {
+      const restantes = planImport.filas.filter((f) =>
+        plan.pendientes.some((p) => p.linea === planImport.filas.indexOf(f) + 1));
+      setPlanImport({ ...planImport, filas: restantes.length ? restantes : planImport.filas,
+        plan: planDeImportacion(restantes.length ? restantes : planImport.filas, planImport.aprobadas || catAprobadas),
+        aplicando: false });
+      setAviso({ tipo: "err", texto: txt + ". Quedan " + r.pendientes
+        + " esperando que apruebes su categoría — están arriba, no se han perdido." });
+      return;
+    }
     setPlanImport(null);
     setAviso({ tipo: (fallos.length || r.rechazados) ? "err" : "ok", texto: txt + "." });
-    if (r.pendientes) setPanelCat(true);
   }
 
   /* El precio de venta de la fila, tal cual. NO pasa por la calculadora ni se
@@ -2176,13 +2460,43 @@ export default function App({ onSalir }) {
     let previoEstado = null;
     try { const g = await storage.get(Lote.claveEstado(wsId)); previoEstado = g && g.value ? JSON.parse(g.value) : null; } catch (e) {}
     estado.pendientes = Lote.pendientesQueSiguenVivas(previoEstado, lineas);
-    estado.datosFila = datosFila;   // costo/margen/categoría/precioVenta de la plantilla, por índice
+    /* El dato del archivo se recompone con lo heredado de rondas anteriores: lo
+       que el dueño acaba de subir manda, y donde su celda venga vacía se rescata
+       lo que ya se sabía. Una celda vacía nunca borra un dato que existía. */
+    estado.datosHeredados = (previoEstado && previoEstado.datosHeredados) || {};
+    estado.datosFila = Lote.datosFilaConHerencia(lineas, datosFila, estado.datosHeredados);
     /* Fase 6.5 (corrección 4): el proceso toma posesión de la lista -> se LIMPIA
        el borrador y la lista en pantalla. El excedente NO se pierde: vive en
        `estado`, retomable. Así no invita a reprocesar y volver a gastar tokens. */
     await limpiarBorradorLote(wsId);
     setLote((prev) => ({ ...prev, texto: "", filas: [], revision: null, excluidas: excluidasReporte, lineasTotales: lineas }));
     await correrLote(estado, Lote.indicesPorProcesar(estado, false));
+  }
+
+  /* Saca una línea de la cola de preguntas, definitivamente.
+
+     NO SE BORRA: pasa a `excluidas` con su motivo, así que sigue saliendo en el
+     reporte del lote. La diferencia con ignorarla es que la cola se ARRASTRA a
+     propósito —para no perder trabajo pagado—, de modo que lo ignorado vuelve
+     en cada tanda siguiente y engorda la cuenta. Sacarla es lo único que la
+     detiene, y por eso hacía falta un botón y no una convención. */
+  async function descartarPendiente(pend) {
+    if (!pend) return;
+    const quedan = (lote.resultados.pendientes || []).filter((p) => p !== pend);
+    setLote((prev) => ({ ...prev, resultados: { ...prev.resultados, pendientes: quedan } }));
+    try {
+      const g = await storage.get(Lote.claveEstado(wsId));
+      const est = g && g.value ? JSON.parse(g.value) : null;
+      if (est) {
+        est.pendientes = (est.pendientes || []).filter((p) => claveComparacion(p && p.linea) !== claveComparacion(pend.linea));
+        est.excluidas = [...(est.excluidas || []), { linea: pend.linea, motivo: "Sacada de la cola por el dueño" }];
+        await storage.set(Lote.claveEstado(wsId), JSON.stringify(est));
+      }
+    } catch (e) {
+      setAviso({ tipo: "err", texto: "Salió de la pantalla pero no se pudo guardar; puede volver al recargar." });
+      return;
+    }
+    setAviso({ tipo: "ok", texto: "Sacada de la cola. Queda anotada en el reporte del lote." });
   }
 
   /* Ejecuta (o retoma) un lote sobre un estado persistido. `porHacer` son los
@@ -2507,17 +2821,49 @@ export default function App({ onSalir }) {
   /* Resolución masiva: una sola respuesta para todas las líneas que hicieron la
      MISMA pregunta. Requiere el permiso del plan (Profesional en adelante), que
      el motor de la Fase 1b ya definía y hasta hoy nadie consumía. */
-  function resolverGrupo(grupo, respuesta) {
+  async function resolverGrupo(grupo, respuesta) {
     const texto = String(respuesta || "").trim();
     if (!texto) return;
     const lineas = grupo.items.map((p) => p.linea + " — " + texto);
+    /* LO QUE TRAÍA EL ARCHIVO VIAJA CON LA LÍNEA. Al reenviar como texto, el
+       precio, la cantidad y la categoría del Excel se quedaban atrás: la
+       siguiente pasada reconstruía `datosFila` desde un texto que ya no tiene
+       columnas. Se guardan por línea —no por posición, que cambia en cada
+       ronda— para que la respuesta a una pregunta no cueste el resto de datos. */
+    try {
+      const g = await storage.get(Lote.claveEstado(wsId));
+      const est = g && g.value ? JSON.parse(g.value) : null;
+      if (est) {
+        est.datosHeredados = { ...(est.datosHeredados || {}),
+          ...Lote.datosPorLineaReenviada(grupo, est.datosFila, texto) };
+        await storage.set(Lote.claveEstado(wsId), JSON.stringify(est));
+      }
+    } catch (e) { console.warn("[INEDIT] No se pudo conservar el dato del archivo entre rondas:", e && e.message); }
     setLote((prev) => ({ ...prev, texto: lineas.join("\n"), filas: [], revision: null,
       resultados: { ...prev.resultados, pendientes: prev.resultados.pendientes.filter((p) => !grupo.items.includes(p)) } }));
     setAviso({ tipo: "ok", texto: grupo.items.length + " líneas quedaron listas con esa respuesta. Pulsa «Procesar con la IA» para enviarlas." });
   }
 
-  function resolverPendiente(p) {
+  /* Resolver una pendiente EN EL CHAT era el tercer camino, y el único que se
+     saltaba el precio y la cantidad del archivo.
+
+     El lote los aplica (`aplicarPrecioDeFila` tras guardar) y la compuerta de
+     categorías también —se corrigió en su día—, pero al mandar la pendiente al
+     chat el producto entraba por `confirmar()`, que no sabe nada de
+     `datosFila`. Resultado: una línea que traía PRECIO_VENTA y CANTIDAD_INICIAL
+     en el Excel los perdía por el simple hecho de haber necesitado una
+     pregunta. Es el mismo patrón del panel vacío: dos caminos que hacen lo
+     mismo y uno se salta un paso. */
+  async function resolverPendiente(p) {
     setVista("crear");
+    /* Los datos del archivo viajan con la pendiente hasta el chat. Se leen del
+       estado persistido, que es donde `datosFila` sobrevive a la recarga. */
+    try {
+      const g = await storage.get(Lote.claveEstado(wsId));
+      const est = g && g.value ? JSON.parse(g.value) : null;
+      const dat = est && (est.datosFila || [])[p.i];
+      setDatosDeFila(dat || null);
+    } catch (e) { setDatosDeFila(null); }
     setLote((prev) => ({ ...prev, abierto: false, resultados: { ...prev.resultados, pendientes: prev.resultados.pendientes.filter((x) => x !== p) } }));
     setChat([{ from: "asistente", text: saludo(ws), opciones: [] },
       { from: "usuario", text: p.linea },
@@ -2531,7 +2877,30 @@ export default function App({ onSalir }) {
   function onKey(e) { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); enviar(); } }
   const ejemplos = EJEMPLOS[wsId] || EJEMPLOS_GENERICOS;
   const ultimoIdx = chat.length - 1;
-  const catFiltrado = filtrarCatalogo(catalogo, busqueda);
+  /* PUNTO I · «por completar»: lo que falta, de un vistazo y accionable. Hoy
+     hay que SABER que existen 336 productos sin precio para ir a buscarlos.
+     Es un filtro sobre datos ya cargados: ni módulo nuevo ni consulta nueva. */
+  const PENDIENTES_DE = {
+    "sin-precio": { etiqueta: "Sin precio", filtro: (p) => !precios[p.id] },
+    "por-revisar": { etiqueta: "Con algo que revisar", filtro: (p) => (p.observaciones || []).length > 0 },
+    "sin-marca": { etiqueta: "Sin marca", filtro: (p) => !String(p.marca || "").trim() },
+    /* PUNTO F · lo que falta llevar al ERP. Ahora que son dos sistemas
+       separados, esto es lo que evita que se desalineen sin que nadie lo note.
+       El marcador es un campo DEL PRODUCTO (`replicadoEn`), no una lista
+       aparte: una lista aparte se desincroniza —lección 1— y un campo viaja
+       con el producto y sale en el export.
+       Un producto editado DESPUÉS de replicarse vuelve a estar pendiente: se
+       compara `guardadoEn` contra `replicadoEn`, no un booleano. */
+    "sin-replicar": { etiqueta: "Falta pasarlo al ERP",
+      filtro: (p) => !p.replicadoEn || Number(p.guardadoEn || 0) > Number(p.replicadoEn) },
+  };
+  const conteoPendientes = Object.fromEntries(
+    Object.entries(PENDIENTES_DE).map(([k, v]) => [k, catalogo.filter(v.filtro).length]));
+  const catFiltrado = (() => {
+    const base = filtrarCatalogo(catalogo, busqueda);
+    const f = PENDIENTES_DE[filtroPendiente];
+    return f ? base.filter(f.filtro) : base;
+  })();
   const grupos = agrupar(catFiltrado);
   const familias = agrupar(catalogo).map((g) => g.familia);
   const nCategorias = new Set(catalogo.map((p) => (p.categoria || "").toUpperCase()).filter(Boolean)).size;
@@ -2626,6 +2995,12 @@ export default function App({ onSalir }) {
         .sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
         @keyframes ineditDot { 0%,80%,100%{opacity:.25;transform:translateY(0)} 40%{opacity:1;transform:translateY(-3px)} }
         @keyframes ineditIn { from{opacity:0;transform:translateY(4px)} to{opacity:1;transform:none} }
+        /* El aviso de categorías por aprobar: latido lento, no parpadeo. Detrás
+           hay productos retenidos, así que tiene que verse; pero algo que
+           parpadea rápido se tapa con la mano y se deja de mirar. */
+        @keyframes ineditPulso { 0%,100%{transform:scale(1)} 50%{transform:scale(1.045)} }
+        .in-pulso { animation: ineditPulso 2.4s ease-in-out infinite; }
+        @media (prefers-reduced-motion: reduce) { .in-pulso { animation: none; } }
         .in-fade { animation: ineditIn .25s ease both; }
         .in-hover:hover { filter: brightness(1.08); }
         .in-row:hover { background: var(--sup-2); }
@@ -2666,14 +3041,14 @@ export default function App({ onSalir }) {
               ))}
             </select>
             <nav className="flex gap-1 text-sm ml-1">
-              <TabBtn active={vista === "crear"} onClick={() => setVista("crear")} icon={<MessageSquare size={15} />} label="Crear" />
-              <TabBtn active={vista === "catalogo"} onClick={() => setVista("catalogo")} icon={<Package size={15} />} label={"Catálogo (" + catalogo.length + ")"} />
+              <TabBtn active={vista === "crear"} onClick={() => { marcarVisitaSiSalgo(); setVista("crear"); }} icon={<MessageSquare size={15} />} label="Crear" />
+              <TabBtn active={vista === "catalogo"} onClick={() => { marcarVisitaSiSalgo(); setVista("catalogo"); }} icon={<Package size={15} />} label={"Catálogo (" + catalogo.length + ")"} />
               {/* Segundo consumidor real del motor de planes de la 1b: la
                   pestaña solo existe del plan Profesional en adelante. */}
               {puede(planDe(empresaIdDe(ws)).plan, "calculadora") && (
-                <TabBtn active={vista === "calculadora"} onClick={() => setVista("calculadora")} icon={<Hash size={15} />} label="Calculadora" />
+                <TabBtn active={vista === "calculadora"} onClick={() => { marcarVisitaSiSalgo(); setVista("calculadora"); }} icon={<Hash size={15} />} label="Calculadora" />
               )}
-              <TabBtn active={vista === "negocios"} onClick={() => setVista("negocios")} icon={<Store size={15} />} label="Negocios" />
+              <TabBtn active={vista === "negocios"} onClick={() => { marcarVisitaSiSalgo(); setVista("negocios"); }} icon={<Store size={15} />} label="Negocios" />
             </nav>
             {/* MODO DE USO. En bodega mal iluminada el blanco total deslumbra.
                 Es una condición de trabajo, no un gusto: por eso vive en la
@@ -2732,10 +3107,18 @@ export default function App({ onSalir }) {
             const nProp = Cat.agruparPropuestas(lote.resultados.pendientes || [], catalogo, catAprobadas).length;
             if (!nProp) return null;
             return (
+              /* EL AVISO SE PERDÍA. Era una píldora cian entre otras píldoras
+                 cian de la misma barra, así que no se distinguía de un botón
+                 cualquiera — y detrás hay productos RETENIDOS que no entran al
+                 catálogo hasta que alguien decida. Ahora usa el color de alarma
+                 de la marca, que no se usa en ningún otro sitio de esta barra,
+                 y dice qué está en juego, no solo cuántas son. */
               <button onClick={() => setPanelCat(true)}
-                style={{ background: C.cyan, color: C.sobreCian, border: "none", borderRadius: 999, cursor: "pointer", fontFamily: F.sans, minHeight: 32 }}
-                className="px-2.5 py-0.5 text-xs font-bold flex items-center gap-1 in-hover">
-                <Layers size={12} />{nProp} categoría(s) por aprobar
+                title={nProp + " categorías esperando: los productos que las usan NO están en el catálogo todavía"}
+                style={{ background: C.red, color: "#FFFFFF", border: "2px solid #FFFFFF", borderRadius: 999,
+                  cursor: "pointer", fontFamily: F.sans, minHeight: 34, boxShadow: "0 0 0 2px " + C.red }}
+                className="px-3 py-1 text-xs font-bold flex items-center gap-1.5 in-hover in-pulso">
+                <AlertTriangle size={14} />{nProp} categoría(s) por aprobar — hay productos esperando
               </button>
             );
           })()}
@@ -2957,11 +3340,59 @@ export default function App({ onSalir }) {
                     {lote.resultados.ok.length > 0 && (() => { const conAv = lote.resultados.ok.filter((o) => o.avisos > 0).length;
                       const conNueva = lote.resultados.ok.filter((o) => o.item && (o.item.categoriaNueva || o.item.familiaNueva)).length;
                       return <div style={{ color: C.green }} className="font-medium">✓ {lote.resultados.ok.length} guardados{conAv ? " · " + conAv + " con avisos de formato" : ""}{conNueva ? " · " + conNueva + " propusieron clasificación nueva (revísalos en el reporte)" : ""}</div>; })()}
+                    {/* LAS HEREDADAS, APARTE. Contarlas junto a las de esta lista
+                        es lo que hacía que 26 líneas subidas se reportaran como
+                        36: son preguntas de tandas anteriores que se conservan
+                        para no perder trabajo ya pagado, pero no salieron de
+                        estas líneas y no pueden inflar su cuenta. */}
+                    {(() => {
+                      const p = Lote.pendientesPartidas({ pendientes: lote.resultados.pendientes });
+                      if (!p.deEstaTanda.length && !p.deOtrasTandas.length) return null;
+                      return (
+                        <div style={{ color: C.navy }} className="font-medium">
+                          ? {p.deEstaTanda.length} esperan respuesta de esta lista
+                          {p.deOtrasTandas.length > 0 && (
+                            <span style={{ color: C.muted }} className="font-normal">
+                              {" "}· {p.deOtrasTandas.length} vienen de tandas anteriores (se conservan; no son de estas líneas)
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {!lote.procesando && (
                       <button onClick={descargarReporteLote} style={btn(C.sup, C.navy)} className="px-2 py-1 text-xs font-medium flex items-center gap-1 in-hover">
                         <Download size={12} />Descargar reporte del lote
                       </button>
+                    )}
+
+                    {/* SACAR DE LA COLA. Un producto subido por error no tenía
+                        salida: se quedaba preguntando para siempre y engordaba
+                        cada tanda siguiente. Ignorarlo no es una opción — la
+                        cola se arrastra a propósito, así que lo ignorado vuelve.
+                        No se pierde: queda en el reporte como descartado. */}
+                    {lote.resultados.pendientes.length > 0 && !lote.procesando && (
+                      <details style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 8 }} className="p-2">
+                        <summary style={{ color: C.navy, cursor: "pointer" }} className="text-xs font-medium">
+                          Sacar alguna de la cola ({lote.resultados.pendientes.length})
+                        </summary>
+                        <p style={{ color: C.muted }} className="text-[11px] mt-1 mb-1.5">
+                          Para lo que se subió por error. Sale del proceso y no vuelve a preguntar; queda anotado en el reporte.
+                        </p>
+                        <div className="space-y-1 max-h-44 overflow-y-auto">
+                          {lote.resultados.pendientes.map((p, i) => (
+                            <div key={i} className="flex items-center gap-2">
+                              <button onClick={() => descartarPendiente(p)} title="Sacar de la cola"
+                                style={{ background: C.sup, color: C.red, border: "1px solid " + C.line, borderRadius: 6, cursor: "pointer" }}
+                                className="px-1.5 py-0.5 text-[11px] shrink-0 in-hover">Sacar</button>
+                              <span style={{ color: C.text }} className="text-[11px] truncate">
+                                {String(p.linea || "").slice(0, 70)}
+                                {p.deOtraTanda && <span style={{ color: C.muted }}> (de una tanda anterior)</span>}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </details>
                     )}
 
                     {/* RESOLUCIÓN MASIVA: una respuesta para todas las líneas que
@@ -3187,6 +3618,30 @@ export default function App({ onSalir }) {
               sub={salud === null ? "ejecuta la auditoría" : new Set(audit.hallazgos.map((h) => h.p.id)).size + " productos con hallazgos"} accent={salud !== null && salud < 90} />
           </div>
 
+          {/* PUNTO H · qué cambió desde la última vez. Resumen, no lista: la
+              lista completa ya vive en el Historial. En la primera visita no se
+              muestra nada — un «0 cambios» no informa de nada. */}
+          {(() => {
+            const n = Bitacora.novedadesDesde(bitacora, ultimaVisita);
+            if (!n.hay) return null;
+            const partes = [];
+            if (n.creados) partes.push(n.creados + (n.creados === 1 ? " producto nuevo" : " productos nuevos"));
+            if (n.ediciones) partes.push(n.ediciones + (n.ediciones === 1 ? " cambio" : " cambios"));
+            if (n.exportaciones) partes.push(n.exportaciones + (n.exportaciones === 1 ? " exportación" : " exportaciones"));
+            return (
+              <div style={{ background: C.sup, border: "1px solid " + C.line, borderRadius: 10 }}
+                className="px-3 py-2 mb-3 flex items-center gap-2 flex-wrap">
+                <History size={14} style={{ color: C.cyanD }} className="shrink-0" />
+                <span style={{ color: C.text }} className="text-xs">
+                  Desde la última vez que entraste: <b>{partes.join(" · ")}</b>
+                  {n.productos > 0 && <span style={{ color: C.muted }}> sobre {n.productos} {n.productos === 1 ? "producto" : "productos"}</span>}
+                </span>
+                <button onClick={() => setVerBitacora("todo")}
+                  style={{ background: "none", border: "none", color: C.cyanD, cursor: "pointer", fontFamily: F.sans }}
+                  className="text-xs underline ml-auto in-hover">Ver el historial</button>
+              </div>
+            );
+          })()}
           {/* ESTRENO. Se deduce de los datos, así que desaparece solo cuando ya
               no hace falta y vuelve si alguien deshace un paso. No bloquea nada. */}
           {estreno.visible && (
@@ -3211,11 +3666,30 @@ export default function App({ onSalir }) {
             <h2 style={{ color: C.navy }} className="font-bold flex items-center gap-2"><Package size={18} />Catálogo · {ws.submarca}</h2>
             <div className="flex flex-wrap gap-2 items-center">
               <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" onChange={importarEstructurado} style={{ display: "none" }} />
-              <ToolBtn onClick={() => fileRef.current && fileRef.current.click()} icon={<Upload size={14} />} label="Importar estructurado" />
-              <ToolBtn onClick={descargarPlantilla} icon={<Download size={14} />} label="Plantilla" />
-              <ToolBtn onClick={() => exportar(null)} icon={<Download size={14} />} label="Exportar todo" />
-              <ToolBtn onClick={() => setVerBitacora("todo")} icon={<History size={14} />} label="Historial" />
-              <ToolBtn onClick={abrirMasiva} icon={<Layers size={14} />} label="Cambiar un grupo" />
+              <ToolBtn onClick={() => fileRef.current && fileRef.current.click()} icon={<Upload size={14} />} label="Importar estructurado" ayuda={Guia.AYUDAS["importar-estructurado"]} />
+              <ToolBtn onClick={descargarPlantilla} icon={<Download size={14} />} label="Plantilla" ayuda={Guia.AYUDAS["plantilla"]} />
+              <ToolBtn onClick={() => exportar(null)} icon={<Download size={14} />} label="Exportar todo" ayuda={Guia.AYUDAS["exportar-todo"]} />
+              {/* PUNTO J · desde la última exportación. La fecha sale de la
+                  bitácora —por eso hacía falta registrarlas— y solo aparece si
+                  de verdad hubo una: un botón que no puede hacer nada estorba. */}
+              {(() => {
+                const ult = bitacora.filter((e) => e.origen === "exportacion").sort((a, b) => b.en - a.en)[0];
+                if (!ult) return null;
+                const n = catalogo.filter((p) => Number(p.guardadoEn || 0) > ult.en).length;
+                return (
+                  <ToolBtn onClick={() => exportar(null, ult.en)} icon={<Download size={14} />}
+                    label={"Solo lo cambiado (" + n + ")"} ayuda={Guia.AYUDAS["solo-cambiado"]} />
+                );
+              })()}
+              <ToolBtn onClick={() => setVerGuia("crear")} icon={<GraduationCap size={14} />} label="¿Por dónde empiezo?" />
+              <ToolBtn onClick={() => setVerBitacora("todo")} icon={<History size={14} />} label="Historial" ayuda={Guia.AYUDAS["historial"]} />
+              <ToolBtn onClick={abrirMasiva} icon={<Layers size={14} />} label="Cambiar un grupo" ayuda={Guia.AYUDAS["cambiar-grupo"]} />
+              <ToolBtn onClick={() => {
+                const todas = {};
+                for (const g of grupos) todas["F:" + g.familia] = true;
+                setColapsadas(Object.keys(colapsadas).some((k) => colapsadas[k]) ? {} : todas);
+              }} icon={<ChevronDown size={14} />}
+                label={Object.keys(colapsadas).some((k) => colapsadas[k]) ? "Abrir todo" : "Cerrar todo"} />
               <select value={expFam} onChange={(e) => { const f = e.target.value; setExpFam(""); if (f) exportar(f); }}
                 style={{ border: "1px solid " + C.line, borderRadius: 8, background: C.white, color: C.navy, fontFamily: F.sans }} className="px-2 py-1.5 text-xs outline-none">
                 <option value="">Exportar por familia…</option>
@@ -3246,6 +3720,58 @@ export default function App({ onSalir }) {
               {busqueda && <span style={{ color: C.muted, fontFamily: F.mono }} className="text-xs">{catFiltrado.length} resultado{catFiltrado.length !== 1 ? "s" : ""}</span>}
             </div>
           )}
+          {/* PUNTO I · lo que falta por completar, visible sin tener que saberlo.
+              Cada píldora es un filtro; se apagan solas si no hay nada que
+              mostrar, porque un contador en cero es ruido. */}
+          {catalogo.length > 0 && (
+            <div className="mb-3 flex items-center gap-1.5 flex-wrap">
+              <span style={{ color: C.muted, fontFamily: F.mono, letterSpacing: "0.08em" }} className="text-[10px] uppercase">Por completar</span>
+              {Object.entries(PENDIENTES_DE).map(([clave, def]) => {
+                const n = conteoPendientes[clave];
+                if (!n) return null;
+                const activo = filtroPendiente === clave;
+                return (
+                  <button key={clave} onClick={() => setFiltroPendiente(activo ? null : clave)}
+                    style={{ background: activo ? C.cyan : C.sup, color: activo ? C.sobreCian : C.text,
+                      border: "1px solid " + (activo ? C.cyan : C.line), borderRadius: 999, cursor: "pointer", fontFamily: F.sans }}
+                    className="px-2.5 py-1 text-xs font-medium in-hover">
+                    {def.etiqueta} <span style={{ fontFamily: F.mono }}>({n})</span>
+                  </button>
+                );
+              })}
+              {filtroPendiente && (
+                <button onClick={() => setFiltroPendiente(null)}
+                  style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }}
+                  className="text-xs underline in-hover">quitar el filtro</button>
+              )}
+            </div>
+          )}
+          {/* PUNTO K · lo que está por vencer en la papelera. Se auto-purga a los
+              15 días y hasta hoy nada lo decía: quien no entrara a mirar perdía
+              lo que hubiera mandado allí sin querer. */}
+          {(() => {
+            const porVencer = papelera.filter((t) => Papelera.diasRestantes(t.borradoEn) <= 3);
+            if (!porVencer.length) return null;
+            const dias = Math.min(...porVencer.map((t) => Papelera.diasRestantes(t.borradoEn)));
+            return (
+              <div style={{ background: C.cyanSoft, border: "1px solid " + C.red, borderRadius: 10 }}
+                className="px-3 py-2 mb-3 flex items-start gap-2">
+                <AlertTriangle size={15} style={{ color: C.red }} className="mt-0.5 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div style={{ color: C.navy }} className="text-sm font-semibold">
+                    {porVencer.length} {porVencer.length === 1 ? "producto se borra" : "productos se borran"} para siempre
+                    {dias <= 0 ? " hoy" : dias === 1 ? " mañana" : " en " + dias + " días"}
+                  </div>
+                  <div style={{ color: C.text }} className="text-xs mt-0.5">
+                    Están en la papelera y ya cumplieron sus 15 días. Si alguno no debía irse, restáuralo antes.
+                  </div>
+                </div>
+                <button onClick={() => setVerPapelera(true)}
+                  style={{ background: C.red, color: "#FFFFFF", border: "none", borderRadius: 8, cursor: "pointer", fontFamily: F.sans }}
+                  className="px-2.5 py-1 text-xs font-semibold shrink-0 in-hover">Ver la papelera</button>
+              </div>
+            );
+          })()}
 
           {/* Panel de AUDITORÍA (v6) */}
           {audit && auditAbierta && (
@@ -3259,6 +3785,18 @@ export default function App({ onSalir }) {
                 </div>
                 <div className="flex items-center gap-2">
                   {audit.hallazgos.length > 0 && <ToolBtn onClick={exportarAuditoria} icon={<Download size={13} />} label="Exportar informe" />}
+                  {/* PUNTO B · el camino masivo. Cuando el hallazgo es uniforme
+                      —la misma familia mal escrita en 23 productos— se arregla
+                      de una vez, por el MISMO sitio que la edición por grupo:
+                      vista previa, firma y bitácora. No se duplica nada. */}
+                  {auditTipo && auditLista.length > 1 && (
+                    <ToolBtn onClick={() => {
+                      const ids = auditLista.map((h) => h.p.idInterno).filter(Boolean);
+                      setMasiva({ por: "categoria", valor: "", campo: "familia", nuevo: "", plan: null,
+                        motivo: "corrección de auditoría: " + auditTipo, idsDeAuditoria: ids });
+                      setAuditAbierta(false);
+                    }} icon={<Layers size={13} />} label={"Corregir los " + auditLista.length + " de una vez"} />
+                  )}
                   <button onClick={() => setAuditAbierta(false)} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }} className="text-xs underline">cerrar</button>
                 </div>
               </div>
@@ -3283,6 +3821,17 @@ export default function App({ onSalir }) {
                         <span style={{ fontFamily: F.mono, color: C.cyanD }} className="shrink-0">{h.p.referencia || "—"}</span>
                         <span style={{ color: C.navy }} className="font-medium truncate max-w-[26ch]">{h.p.nombre || "(sin nombre)"}</span>
                         <span style={{ color: C.muted }} className="flex-1 min-w-[200px]">{h.detalle}</span>
+                        {/* PUNTO B · los mismos dos caminos que en el catálogo.
+                            Un hallazgo que solo se puede leer obliga a ir a
+                            buscar el producto a mano, y entonces no se corrige. */}
+                        <span className="flex items-center gap-1 shrink-0">
+                          <button onClick={() => { const p = catalogo.find((x) => x.id === h.p.id); if (p) { setAuditAbierta(false); setVista("catalogo"); abrirEdicion(p); } }}
+                            title="Corregir aquí" style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 6, color: C.navy, cursor: "pointer" }}
+                            className="p-1 in-hover"><Pencil size={12} /></button>
+                          <button onClick={() => { const p = catalogo.find((x) => x.id === h.p.id); if (p) { setAuditAbierta(false); abrirEdicionAsistida(p); } }}
+                            title="Que lo arregle el asistente" style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 6, color: C.cyanD, cursor: "pointer" }}
+                            className="p-1 in-hover"><MessageSquare size={12} /></button>
+                        </span>
                       </div>
                     ))}
                     {auditLista.length > 150 && <div style={{ color: C.muted }} className="px-3 py-2 text-xs text-center">… y {auditLista.length - 150} más — descarga el informe completo en Excel.</div>}
@@ -3419,7 +3968,7 @@ export default function App({ onSalir }) {
               <p style={{ color: C.text }} className="text-sm max-w-sm font-medium">Empieza el catálogo de {ws.submarca}</p>
               <p className="text-sm max-w-sm">Describe un producto y el asistente le arma el nombre y la referencia. También puedes subir una lista entera.</p>
               <div className="flex gap-2 flex-wrap justify-center">
-                <button onClick={() => setVista("crear")} style={btn(C.cyan, C.sobreCian)} className="px-3 py-2 text-xs font-semibold flex items-center gap-1 in-hover"><MessageSquare size={14} />Crear el primero</button>
+                <button onClick={() => { marcarVisitaSiSalgo(); setVista("crear"); }} style={btn(C.cyan, C.sobreCian)} className="px-3 py-2 text-xs font-semibold flex items-center gap-1 in-hover"><MessageSquare size={14} />Crear el primero</button>
                 <button onClick={() => { setVista("crear"); setLote((p) => ({ ...p, abierto: true })); }} style={btn(C.sup, C.text)} className="px-3 py-2 text-xs font-semibold flex items-center gap-1 in-hover" ><ListPlus size={14} />Subir una lista</button>
               </div>
             </div>
@@ -3453,7 +4002,13 @@ export default function App({ onSalir }) {
                 );
               })()}
               {grupos.map((g) => {
-                const fk = "F:" + g.familia; const fCol = colapsadas[fk];
+                /* BUSCAR TIENE QUE MOSTRAR. Con las familias cerradas al entrar,
+                   una búsqueda sobre el catálogo colapsado no enseñaba nada: el
+                   resultado estaba dentro de una familia cerrada. Mientras haya
+                   búsqueda o filtro activo se ignora el colapso — es justo el
+                   momento en que el dueño quiere ver, no navegar. */
+                const enfocado = !!busqueda.trim() || !!filtroPendiente;
+                const fk = "F:" + g.familia; const fCol = !enfocado && colapsadas[fk];
                 return (
                   <div key={g.familia} style={{ border: "1px solid " + C.line, borderRadius: 12, overflow: "hidden", background: C.white }}>
                     <button onClick={() => setColapsadas((s) => ({ ...s, [fk]: !s[fk] }))}
@@ -3463,7 +4018,7 @@ export default function App({ onSalir }) {
                       <span className="opacity-70 font-normal ml-1" style={{ fontFamily: F.mono }}>({g.categorias.reduce((a, c) => a + c.productos.length, 0)})</span>
                     </button>
                     {!fCol && g.categorias.map((c) => {
-                      const ck = fk + ":C:" + c.categoria; const cCol = colapsadas[ck];
+                      const ck = fk + ":C:" + c.categoria; const cCol = !enfocado && colapsadas[ck];
                       return (
                         <div key={c.categoria}>
                           <button onClick={() => setColapsadas((s) => ({ ...s, [ck]: !s[ck] }))}
@@ -3484,6 +4039,16 @@ export default function App({ onSalir }) {
                                     <EditField label="Marca" val={editData.marca || ""} onCh={(v) => setEditData({ ...editData, marca: v })} />
                                     <EditField label="Modelo" val={editData.modelo || ""} onCh={(v) => setEditData({ ...editData, modelo: v })} />
                                     <EditField label="Código de barras" val={editData.codigoBarras || ""} onCh={(v) => setEditData({ ...editData, codigoBarras: v })} mono />
+                                    {/* EL PRECIO, COMO UN CAMPO MÁS. La calculadora es para
+                                        RECALCULAR con margen; corregir un número que ya está
+                                        decidido no debería obligar a pasar por ella.
+                                        Nace PROTEGIDO (`registroDelDueno`): si no, la siguiente
+                                        recalculada se lo lleva por delante — que es justo lo que
+                                        el bloque 9 vino a impedir. */}
+                                    <EditField label="Precio de venta" mono
+                                      val={editData.__precio !== undefined ? editData.__precio
+                                        : String((precios[editData.id] && precios[editData.id].precioFinal) || "")}
+                                      onCh={(v) => setEditData({ ...editData, __precio: v })} />
                                     <div><div style={{ color: C.muted }} className="text-xs mb-1">Identidad</div>
                                       <select value={editData.nivel} onChange={(e) => setEditData({ ...editData, nivel: Number(e.target.value) })}
                                         style={{ border: "1px solid " + C.line, borderRadius: 6, fontFamily: F.sans }} className="px-2 py-1 text-sm outline-none w-full">
@@ -3574,6 +4139,19 @@ export default function App({ onSalir }) {
                                       </>
                                     ) : (
                                       <>
+                                        {/* PUNTO F · el visto del ERP, donde se ve el producto. */}
+                                        {(() => {
+                                          const puesto = p.replicadoEn && Number(p.guardadoEn || 0) <= Number(p.replicadoEn);
+                                          return (
+                                            <button onClick={() => marcarReplicado(p, !puesto)}
+                                              title={puesto ? "Ya está en el ERP — pulsa para desmarcar"
+                                                : (p.replicadoEn ? "Cambió después de pasarlo al ERP: hay que actualizarlo allá" : "Marcar que ya lo pasaste al ERP")}
+                                              style={{ background: puesto ? C.cyan : C.sup, border: "1px solid " + (puesto ? C.cyan : C.line),
+                                                borderRadius: 6, color: puesto ? C.sobreCian : C.muted, cursor: "pointer" }}
+                                              className="p-1 in-hover"><Check size={13} /></button>
+                                          );
+                                        })()}
+                                        <button onClick={() => abrirEdicionAsistida(p)} title="Editar con el asistente: lo reconstruye con el estándar" style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 6, color: C.cyanD, cursor: "pointer" }} className="p-1 in-hover"><MessageSquare size={13} /></button>
                                         <button onClick={() => abrirEdicion(p)} title="Editar" style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 6, color: C.navy, cursor: "pointer" }} className="p-1 in-hover"><Pencil size={13} /></button>
                                         <button onClick={() => setDelId(p.id)} title="Enviar a la papelera" style={{ background: C.redbg, border: "1px solid " + C.red, borderRadius: 6, color: C.red, cursor: "pointer" }} className="p-1 in-hover"><Trash2 size={13} /></button>
                                       </>
@@ -3609,6 +4187,21 @@ export default function App({ onSalir }) {
           <div className="p-4 grid gap-4" style={{ gridTemplateColumns: narrow ? "1fr" : "minmax(0,1fr) minmax(0,1.2fr)" }}>
             <div style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 12 }} className="p-4">
               <h2 style={{ color: C.navy }} className="font-bold flex items-center gap-2 mb-1"><Hash size={18} />Calculadora de precio</h2>
+              {/* EL PRODUCTO, ARRIBA. Estaba al pie, en el botón de guardar: se
+                  llenaban seis campos sin ver para cuál. */}
+              {ofrecerPrecio && (
+                <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 8 }} className="px-3 py-2 mb-2">
+                  <Lbl>Calculando el precio de</Lbl>
+                  <div style={{ color: C.navy }} className="text-sm font-semibold">{ofrecerPrecio.nombre}</div>
+                  {ofrecerPrecio.categoria && <div style={{ color: C.muted }} className="text-[11px]">{ofrecerPrecio.categoria}</div>}
+                  {precios[ofrecerPrecio.id] && (
+                    <div style={{ color: C.muted }} className="text-[11px] mt-0.5">
+                      Ahora vale $ {Number(precios[ofrecerPrecio.id].precioFinal).toLocaleString("es-CO")}
+                      {PrecioFijado.esProtegido(precios[ofrecerPrecio.id]) ? " · lo pusiste tú, se te preguntará antes de cambiarlo" : ""}
+                    </div>
+                  )}
+                </div>
+              )}
               <p style={{ color: C.muted }} className="text-xs mb-3">Escribe las cifras como las escribes normalmente: <b>7.500</b>, <b>$7.500</b> o <b>7500</b>. Los porcentajes, como <b>30</b> o <b>30%</b>.</p>
 
               <Campo label="Categoría (opcional: precarga sus parámetros)">
@@ -4180,25 +4773,157 @@ export default function App({ onSalir }) {
         </div>
       )}
 
+      {/* ===== PUNTO C · LA GUÍA, SIEMPRE DISPONIBLE ===== */}
+      {verGuia && (
+        <Modal titulo="¿Por dónde empiezo?" icono={<GraduationCap size={15} style={{ color: C.cyanD }} />}
+          cerrar={() => setVerGuia(null)} ancho={620}>
+          <div className="flex flex-wrap gap-1.5 mb-3">
+            {Guia.TAREAS.map((t) => (
+              <button key={t.id} onClick={() => setVerGuia(t.id)}
+                style={{ background: verGuia === t.id ? C.cyan : C.sup, color: verGuia === t.id ? C.sobreCian : C.text,
+                  border: "1px solid " + (verGuia === t.id ? C.cyan : C.line), borderRadius: 999, cursor: "pointer", fontFamily: F.sans }}
+                className="px-3 py-1 text-xs font-medium in-hover">{t.titulo}</button>
+            ))}
+          </div>
+          {(() => {
+            const t = Guia.tarea(verGuia);
+            if (!t) return null;
+            return (
+              <>
+                <div style={{ color: C.muted }} className="text-xs mb-2">{t.cuando}</div>
+                <ol className="space-y-1.5">
+                  {t.pasos.map((p, i) => (
+                    <li key={i} className="flex gap-2 items-start">
+                      <span style={{ background: C.cyan, color: C.sobreCian, borderRadius: 999, minWidth: 20, height: 20, fontFamily: F.mono }}
+                        className="text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">{i + 1}</span>
+                      <span style={{ color: C.text }} className="text-sm leading-relaxed">{p}</span>
+                    </li>
+                  ))}
+                </ol>
+                <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 8 }} className="mt-3 px-2.5 py-2">
+                  <Lbl>Ojo con esto</Lbl>
+                  <div style={{ color: C.text }} className="text-xs leading-relaxed">{t.ojo}</div>
+                </div>
+              </>
+            );
+          })()}
+        </Modal>
+      )}
+
+      {/* ===== ANTES / DESPUÉS. Obligatorio en los dos caminos de edición. ===== */}
+      {previaEdicion && (
+        <Modal titulo={previaEdicion.tipo === "asistida" ? "Esto propone el asistente" : "Esto va a cambiar"}
+          icono={<Pencil size={15} style={{ color: C.cyanD }} />} cerrar={() => setPreviaEdicion(null)} ancho={560}>
+          <AntesDespues cambios={previaEdicion.resultado.cambios}
+            nombre={previaEdicion.actual.nombre}
+            observaciones={previaEdicion.resultado.observaciones} />
+          <div className="flex gap-2 mt-4 justify-end">
+            <BotonSec onClick={() => setPreviaEdicion(null)}>Cancelar</BotonSec>
+            <BotonPri onClick={aplicarEdicionVista}>Aplicar los cambios</BotonPri>
+          </div>
+        </Modal>
+      )}
+
+      {/* ===== ¿YA HAY ALGO PARECIDO? Avisa y deja decidir. ===== */}
+      {avisoParecidos && (
+        <Modal titulo="Puede que este producto ya exista" icono={<Copy size={15} style={{ color: C.cyanD }} />}
+          cerrar={() => setAvisoParecidos(null)} ancho={560}>
+          <p style={{ color: C.text }} className="text-sm mb-2">
+            {Parecidos.legible(avisoParecidos.similares, avisoParecidos.nombre)}
+          </p>
+          <div className="space-y-1.5">
+            {avisoParecidos.similares.map((s, i) => (
+              <div key={i} style={{ background: C.sup, border: "1px solid " + C.line, borderRadius: 8 }} className="px-2.5 py-2">
+                <div style={{ color: C.navy }} className="text-sm font-semibold">{s.producto.nombre}</div>
+                <div style={{ color: C.cyanD, fontFamily: F.mono }} className="text-xs">{s.producto.referencia || "—"}</div>
+                <div style={{ color: C.muted }} className="text-[11px] mt-0.5">
+                  {s.identico ? "Nombre idéntico" : "Se parecen un " + Math.round(s.parecido * 100) + "%"}
+                  {s.producto.marca ? " · marca " + s.producto.marca : " · sin marca"}
+                  {precios[s.producto.id] ? " · $ " + Number(precios[s.producto.id].precioFinal).toLocaleString("es-CO") : ""}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="flex gap-2 mt-4 justify-end">
+            <BotonSec onClick={() => setAvisoParecidos(null)}>Cancelar</BotonSec>
+            <BotonPri onClick={() => { setParecidosVistos(true); setAvisoParecidos(null); setTimeout(confirmar, 0); }}>
+              Es distinto, guardar igual
+            </BotonPri>
+          </div>
+        </Modal>
+      )}
+
       {/* ===== VISTA PREVIA DE LA IMPORTACIÓN. Nada se escribió todavía. ===== */}
       {planImport && (
         <Modal titulo="Esto es lo que va a pasar" icono={<Upload size={15} style={{ color: C.cyanD }} />}
           cerrar={() => setPlanImport(null)} ancho={640}>
           <Cuenta plan={planImport.plan.resumen} />
+          {/* PARECIDOS TAMBIÉN AQUÍ. Crear uno a uno e importar en masa producen
+              el mismo duplicado, y este es el camino por el que entran cientos
+              de golpe: avisar solo en el chat dejaría abierta la puerta grande.
+              Se compara contra el catálogo Y contra las otras filas del archivo. */}
+          {(() => {
+            const r = Parecidos.parecidosEnTanda(planImport.plan.nuevos.map((n) => n.producto), catalogo);
+            if (!r.conAviso) return null;
+            return (
+              <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 8, color: C.text }}
+                className="text-xs p-2.5 mt-3">
+                <div style={{ color: C.navy }} className="font-semibold text-sm mb-1 flex items-center gap-1.5">
+                  <Copy size={14} style={{ color: C.cyanD }} />
+                  {r.conAviso} {r.conAviso === 1 ? "producto se parece" : "productos se parecen"} a algo que ya existe
+                </div>
+                <p className="mb-1.5">No se bloquea nada: míralos y decide. Si son distintos, aplica normalmente.</p>
+                <div className="space-y-1 max-h-40 overflow-y-auto">
+                  {r.avisos.slice(0, 12).map((a) => (
+                    <div key={a.linea}>
+                      <b>{String(a.producto.nombre).slice(0, 42)}</b>
+                      <span style={{ color: C.muted }}> ~ {String(a.parecidos[0].producto.nombre).slice(0, 40)}
+                        {a.parecidos[0].identico ? " (nombre idéntico)" : " (" + Math.round(a.parecidos[0].parecido * 100) + "%)"}</span>
+                    </div>
+                  ))}
+                  {r.avisos.length > 12 && <div style={{ color: C.muted }}>… y {r.avisos.length - 12} más</div>}
+                </div>
+              </div>
+            );
+          })()}
           <pre style={{ background: C.sup, border: "1px solid " + C.line, borderRadius: 8, color: C.text, fontFamily: F.mono }}
             className="text-[11px] p-2.5 mt-3 overflow-x-auto whitespace-pre max-h-64 overflow-y-auto">
             {Upsert.vistaPrevia(planImport.plan, 20) || "Sin cambios."}
           </pre>
           {planImport.plan.resumen.pendientes > 0 && (
-            <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 8, color: C.text }}
-              className="text-xs p-2.5 mt-3">
-              <b>{planImport.plan.resumen.pendientes} productos esperan que apruebes su categoría.</b> No se pierden:
-              quedan retenidos hasta que decidas. Categorías nuevas que trae el archivo:
-              <ul className="mt-1.5 space-y-0.5">
-                {Upsert.categoriasPropuestas(planImport.plan).slice(0, 12).map((c) => (
-                  <li key={c.categoria}><b>{c.categoria}</b> — {c.cuantos} {c.cuantos === 1 ? "producto" : "productos"} (p. ej. {c.ejemplo})</li>
+            <div style={{ background: C.cyanSoft, border: "2px solid " + C.cyanD, borderRadius: 8, color: C.text }}
+              className="text-xs p-3 mt-3">
+              <div style={{ color: C.navy }} className="font-semibold text-sm mb-1 flex items-center gap-1.5">
+                <AlertTriangle size={15} style={{ color: C.cyanD }} />
+                {planImport.plan.resumen.pendientes} productos esperan que apruebes su categoría
+              </div>
+              <p className="mb-2 leading-relaxed">
+                No se pierden: decídelas aquí y verás cómo entran. Cada una se puede aprobar tal cual,
+                o fundir con una categoría que ya tengas.
+              </p>
+              <div className="space-y-2">
+                {Upsert.categoriasPropuestas(planImport.plan).map((c) => (
+                  <div key={c.categoria} style={{ background: C.white, border: "1px solid " + C.line, borderRadius: 6 }} className="px-2.5 py-2">
+                    <div style={{ color: C.navy }} className="font-semibold">{c.categoria}</div>
+                    <div style={{ color: C.muted }} className="text-[11px] mb-1.5">
+                      {c.cuantos} {c.cuantos === 1 ? "producto" : "productos"} · p. ej. {c.ejemplo}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 items-center">
+                      <button onClick={() => aprobarCategoriaEnImport(c.categoria)}
+                        style={{ background: C.cyan, color: C.sobreCian, border: "none", borderRadius: 6, cursor: "pointer", fontFamily: F.sans }}
+                        className="px-2.5 py-1 text-[11px] font-semibold in-hover">Aprobar «{c.categoria}»</button>
+                      <span style={{ color: C.muted }} className="text-[11px]">o fundir con:</span>
+                      <select defaultValue="" onChange={(e) => { const v = e.target.value; e.target.value = ""; if (v) aprobarCategoriaEnImport(c.categoria, v); }}
+                        style={{ border: "1px solid " + C.line, borderRadius: 6, background: C.white, color: C.text }}
+                        className="px-1.5 py-1 text-[11px] outline-none">
+                        <option value="">una que ya tengo…</option>
+                        {[...new Set(catalogo.map((p) => String(p.categoria || "").trim()).filter(Boolean))]
+                          .sort().map((x) => <option key={x} value={x}>{x}</option>)}
+                      </select>
+                    </div>
+                  </div>
                 ))}
-              </ul>
+              </div>
             </div>
           )}
           <div className="flex gap-2 mt-4 justify-end">
@@ -4250,8 +4975,17 @@ export default function App({ onSalir }) {
                           <span key={i}>{i > 0 && " · "}{c.campo}: «{String(c.de) || "—"}» → «{String(c.a) || "—"}»</span>
                         ))}
                       </div>
-                      <div style={{ color: C.muted }} className="text-[10px] mt-1">
-                        {e.origen}{e.quien && e.quien !== "equipo" ? " · " + e.quien : ""}{e.motivo ? " · " + e.motivo : ""}
+                      <div className="flex items-center justify-between gap-2 mt-1">
+                        <span style={{ color: C.muted }} className="text-[10px]">
+                          {e.origen}{e.quien && e.quien !== "equipo" ? " · " + e.quien : ""}{e.motivo ? " · " + e.motivo : ""}
+                        </span>
+                        {Bitacora.esRevertible(e) && (
+                          <button onClick={() => revertirEntrada(e)} title="Deshacer solo este cambio"
+                            style={{ background: C.sup, color: C.navy, border: "1px solid " + C.line, borderRadius: 6, cursor: "pointer", fontFamily: F.sans }}
+                            className="px-1.5 py-0.5 text-[10px] font-medium shrink-0 flex items-center gap-1 in-hover">
+                            <Undo2 size={11} />Revertir
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -4322,7 +5056,7 @@ export default function App({ onSalir }) {
               )}
               <div className="flex gap-2 mt-4 justify-end">
                 <BotonSec onClick={() => setMasiva(null)}>Cancelar</BotonSec>
-                <BotonPri onClick={planearMasiva} deshabilitado={!masiva.valor || !String(masiva.nuevo).trim()}>Ver qué pasaría</BotonPri>
+                <BotonPri onClick={planearMasiva} deshabilitado={(!masiva.valor && !masiva.idsDeAuditoria) || !String(masiva.nuevo).trim()}>Ver qué pasaría</BotonPri>
               </div>
             </>
           ) : (
@@ -4358,6 +5092,40 @@ export default function App({ onSalir }) {
 }
 
 /* ---------------- Componentes auxiliares ---------------- */
+
+/* ANTES / DESPUÉS — uno solo, para los tres caminos que cambian un producto:
+   editar a mano, editar con el asistente y corregir un hallazgo de auditoría.
+   Se escribió una vez a propósito: tres copias del mismo cuadro divergen a la
+   primera corrección, que es la lección que dejó el panel de aprobación vacío.
+   Recibe la lista `cambios` que ya producen `Edicion.editar` y `fusionar`. */
+function AntesDespues({ cambios, nombre, observaciones }) {
+  if (!cambios || !cambios.length) {
+    return <p style={{ color: C.muted }} className="text-sm">No hay nada que cambiar.</p>;
+  }
+  return (
+    <div>
+      {nombre && <div style={{ color: C.navy }} className="font-semibold text-sm mb-2">{nombre}</div>}
+      <table className="w-full text-xs">
+        <tbody>
+          {cambios.map((c, i) => (
+            <tr key={i} style={{ borderTop: i ? "1px solid " + C.line : "none" }}>
+              <td style={{ color: C.muted }} className="py-1.5 pr-3 align-top whitespace-nowrap">{c.campo}</td>
+              <td style={{ color: C.muted }} className="py-1.5 pr-2 align-top line-through">{String(c.de) || "—"}</td>
+              <td style={{ color: C.cyanD }} className="py-1.5 pr-2 align-top">→</td>
+              <td style={{ color: C.text }} className="py-1.5 font-medium align-top">{String(c.a) || "(vacío)"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {observaciones && observaciones.length > 0 && (
+        <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 8 }} className="mt-2 px-2.5 py-1.5">
+          <Lbl>Entra igual, con esto por revisar</Lbl>
+          {observaciones.map((o, i) => <div key={i} style={{ color: C.text }} className="text-[11px]">· {o.texto}</div>)}
+        </div>
+      )}
+    </div>
+  );
+}
 
 /* Un solo modal para los cuatro paneles nuevos. Se escribió una vez y no cuatro
    porque la diferencia entre ellos es el contenido, no el marco: cuatro copias
@@ -4424,9 +5192,12 @@ function TabBtn({ active, onClick, icon, label }) {
       className="px-3 py-1 font-semibold transition-colors flex items-center gap-1 in-hover">{icon}{label}</button>
   );
 }
-function ToolBtn({ onClick, icon, label }) {
+/* PUNTO C · la ayuda va JUNTO al botón, no solo en una pantalla aparte: nadie
+   busca ayuda de algo que no sabe que existe. Se pone como `title` —aparece al
+   pasar por encima, sin ocupar sitio— y la guía completa sigue a un clic. */
+function ToolBtn({ onClick, icon, label, ayuda }) {
   return (
-    <button onClick={onClick}
+    <button onClick={onClick} title={ayuda || label}
       style={{ background: C.sup, color: C.text, border: "1px solid " + C.line, borderRadius: 8, cursor: "pointer", fontFamily: F.sans }}
       className="px-2.5 py-1.5 text-xs font-medium flex items-center gap-1 in-hover">{icon}{label}</button>
   );

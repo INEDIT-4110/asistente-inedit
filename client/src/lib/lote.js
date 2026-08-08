@@ -140,15 +140,35 @@ export function proximaTanda(indices, tope) {
 /* Resumen para la pregunta de retomar. Nunca se retoma solo: reanudar algo que
    gasta dinero sin permiso es peor que no reanudarlo. */
 export function resumenParaRetomar(estado) {
+  const p = pendientesPartidas(estado);
   return {
     total: (estado.lineas || []).length,
     guardadas: (estado.hechas || []).length,
-    pendientes: (estado.pendientes || []).length,
+    /* SOLO las de esta tanda. Antes se contaban todas —incluidas las heredadas
+       de tandas anteriores— contra un total que solo cuenta las líneas de ESTA,
+       así que el número salía mayor que lo que el dueño había subido. Medido:
+       26 líneas subidas, 36 reportadas; y en el estado real de producción,
+       6 líneas con 25 pendientes acumuladas. */
+    pendientes: p.deEstaTanda.length,
+    heredadas: p.deOtrasTandas.length,
     errores: (estado.errores || []).length,
     faltan: indicesPorProcesar(estado, false).length,
     creado: estado.creado || null,
   };
 }
+
+/* Las pendientes son de dos clases y contarlas juntas es lo que descuadraba el
+   reporte. Las heredadas NO son trabajo de esta tanda: son trabajo YA PAGADO de
+   una anterior que se conserva para no perderlo (ver `pendientesQueSiguenVivas`).
+   Se muestran, pero aparte. */
+export function pendientesPartidas(estado) {
+  const todas = (estado && estado.pendientes) || [];
+  return {
+    deEstaTanda: todas.filter((p) => p && !p.deOtraTanda),
+    deOtrasTandas: todas.filter((p) => p && p.deOtraTanda),
+  };
+}
+
 
 /* ----------------------------------------------------------------------------
    AGRUPAR PENDIENTES — por SEÑAL ESTRUCTURADA, no por el texto de la pregunta.
@@ -331,4 +351,51 @@ export function hojasDelReporte(estado) {
       })(),
     },
   ];
+}
+
+/* ----------------------------------------------------------------------------
+   LOS DATOS DEL ARCHIVO SOBREVIVEN A LA RONDA DE PREGUNTAS.
+
+   Resolver un grupo reenvía «línea — respuesta» como TEXTO a la siguiente
+   pasada, y ahí `datosFila` —precio, cantidad, categoría, costo, que venían en
+   columnas del Excel— se reconstruye desde ese texto. El texto no tiene
+   columnas, así que se perdían: el dueño ponía el precio en su archivo, el
+   asistente preguntaba el material, y al responder el precio ya no estaba.
+
+   Aquí se lleva el dato POR LÍNEA, no por posición: la posición cambia en cada
+   ronda —solo se reenvía un grupo—, y ese fue justo el error. La línea
+   reenviada conserva el texto original como prefijo, así que se reconoce.
+---------------------------------------------------------------------------- */
+export function datosPorLineaReenviada(grupo, datosFilaPrevio, texto) {
+  const out = {};
+  const datos = datosFilaPrevio || [];
+  for (const p of ((grupo && grupo.items) || [])) {
+    const d = datos[p && p.i];
+    if (!d) continue;
+    out[claveComparacion(String(p.linea) + " — " + String(texto || "").trim())] = d;
+  }
+  return out;
+}
+
+/* Recompone `datosFila` para una tanda nueva: por cada línea, si trae datos
+   heredados de una ronda anterior, se usan; si no, los que traiga el archivo.
+   Lo heredado NO pisa lo del archivo cuando el archivo tiene el dato: si el
+   dueño acaba de subir un precio nuevo, manda el nuevo. */
+export function datosFilaConHerencia(lineas, datosDelArchivo, heredados) {
+  const h = heredados || {};
+  return (lineas || []).map((l, i) => {
+    const propio = (datosDelArchivo || [])[i] || null;
+    const viejo = h[claveComparacion(String(l || ""))] || null;
+    if (!viejo) return propio;
+    if (!propio) return viejo;
+    /* Campo a campo: el del archivo gana si tiene algo; si está vacío, se
+       rescata el heredado. Una celda vacía nunca borra un dato que ya existía
+       —la misma regla que el upsert—. */
+    const out = { ...viejo };
+    for (const k of Object.keys(propio)) {
+      const v = propio[k];
+      if (v !== undefined && v !== null && String(v).trim() !== "") out[k] = v;
+    }
+    return out;
+  });
 }
