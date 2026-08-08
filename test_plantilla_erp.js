@@ -60,10 +60,60 @@ const ok = (n, c, x) => { if (c) { pass++; console.log("  ✓ " + n); } else { f
     ok("una fila sin ID lo deja vacío (es un producto nuevo)", r.filas[1].idInterno === "");
   }
 
-  console.log("— CONTRA EL ARCHIVO REAL DEL ERP —");
+  console.log("— CONTRA UN ARCHIVO CON LAS FORMAS DEL ERP —");
+  {
+    /* ESTE BLOQUE NO SE SALTA NUNCA.
+
+       Antes dependía de un archivo en la carpeta Descargas de una máquina, y
+       cuando ese archivo dejó de estar, la prueba siguió en VERDE sin haber
+       comprobado nada: siete comprobaciones desaparecieron y el resultado no lo
+       dijo. Pasar en verde sin probar es peor que fallar — falla el día que
+       alguien confía en el número.
+
+       El fixture vive en el repo, así que quien clone lo tiene. Lleva las FORMAS
+       exactas del archivo del ERP —encabezados con espacio en vez de guion bajo,
+       PRECIO_VENTA en cero, tildes, Ñ y un número mixto— con datos inventados:
+       lo que hay que proteger es la forma, y el catálogo comercial no tiene por
+       qué vivir en git. */
+    const FIXTURE = "test/fixtures/erp_formas.xlsx";
+    ok("el fixture del ERP está en el repo (si falta, esta prueba NO puede pasar)", fs.existsSync(FIXTURE), FIXTURE);
+    if (!fs.existsSync(FIXTURE)) {
+      console.log("\n  Sin el fixture no hay nada que comprobar. Regenéralo o restaura el archivo.");
+      console.log("\nRESULTADO plantilla ERP: " + pass + " ✓ / " + (fail + 1) + " ✗");
+      process.exit(1);
+    }
+    const libro = XLSX.read(fs.readFileSync(FIXTURE), { type: "buffer", codepage: 65001 });
+    const r = P.leerLibro(libro, XLSX);
+    ok("la plantilla lo lee sin error", !r.error, r.error);
+    ok("lee las 5 filas", r.filas.length === 5, r.filas.length);
+    const con = (c) => r.filas.filter((f) => String(f[c] || "").trim()).length;
+    ok("«COSTO UNITARIO» con espacio se reconoce", con("costoUnitario") === 1, con("costoUnitario"));
+    ok("«VENTA EN NEGATIVO» con espacios", con("ventaEnNegativo") === 5);
+    ok("«UNIDAD DE MEDIDA» con espacios", con("unidadMedida") === 5);
+    /* Las 5 traen cantidad, y una de ellas es CERO — que es un dato, no su
+       ausencia: «confirmado en cero» no es lo mismo que «nunca se contó», y esa
+       distinción es de la Fase 6. Si el lector tratara el 0 como vacío, este
+       número bajaría a 4 y el producto perdería su conteo. */
+    ok("«CANTIDAD INICIAL» con espacio se reconoce en las 5", con("cantidadInicial") === 5, con("cantidadInicial"));
+    ok("y el CERO se conserva como dato, no se pierde como vacío",
+      r.filas.some((f) => String(f.cantidadInicial) === "0"), r.filas.map((f) => f.cantidadInicial));
+    ok("los 3 con precio real se leen", con("precioVenta") === 3, con("precioVenta"));
+    ok("y los 2 con PRECIO_VENTA=0 quedan SIN precio, no con precio cero",
+      r.filas.filter((f) => String(f.precioVenta || "").trim() === "").length === 2);
+    ok("la Ñ sobrevive a la lectura", r.filas.some((f) => /UÑA/.test(f.descripcion)));
+    ok("las tildes también", r.filas.some((f) => /PRESIÓN/.test(f.categoria)));
+    ok("el número mixto llega entero al nombre", r.filas.some((f) => /1" 1\/2/.test(f.descripcion)));
+    ok("una fila con ID lo conserva y las demás lo dejan vacío",
+      r.filas.filter((f) => String(f.idInterno || "").trim()).length === 1);
+  }
+
+  console.log("— Y CONTRA EL ARCHIVO REAL, SI ESTÁ (cobertura extra) —");
   const RUTA = "C:/Users/sebas/Downloads/FERRETERIA_INEDIT_+700.xlsx";
   if (!fs.existsSync(RUTA)) {
-    ok("(el archivo real no está en disco; se omite este bloque)", true);
+    /* Aquí SÍ se puede omitir sin mentir: lo que este bloque añade ya está
+       cubierto por el fixture. Lo que aporta es el volumen real, y se dice que
+       no se comprobó en vez de contarlo como una prueba superada. */
+    console.log("  · el archivo real no está en disco: no se comprueba el volumen (las formas ya se probaron arriba)");
   } else {
     const libro = XLSX.read(fs.readFileSync(RUTA), { type: "buffer" });
     const r = P.leerLibro(libro, XLSX);
