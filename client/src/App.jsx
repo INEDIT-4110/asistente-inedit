@@ -30,6 +30,7 @@ import * as Estreno from "./lib/estreno.js";
 import * as PrecioFijado from "./lib/precioFijado.js";
 import * as Upsert from "./lib/upsert.js";
 import * as Parecidos from "./lib/parecidos.js";
+import * as Guia from "./lib/guia.js";
 
 /* ============================================================================
    SISTEMA INEDIT — Asistente de Estandarización de Productos · V1
@@ -518,6 +519,12 @@ export default function App({ onSalir }) {
   const CATALOGO_GRANDE = 60;
   const [filtroPendiente, setFiltroPendiente] = useState(null);
   const [ultimaVisita, setUltimaVisita] = useState(null);   // punto H
+  /* Punto A · edición asistida en curso: { idInterno, firma }. La firma es del
+     estado de partida; si el producto cambia mientras el chat piensa, no se
+     aplica sobre algo que ya no existe. */
+  const [editAsistida, setEditAsistida] = useState(null);
+  const [previaEdicion, setPreviaEdicion] = useState(null);  // antes/después antes de confirmar
+  const [verGuia, setVerGuia] = useState(null);   // punto C: null | id de tarea
   const [editId, setEditId] = useState(null);
   const [editData, setEditData] = useState(null);
   const [delId, setDelId] = useState(null);
@@ -990,6 +997,7 @@ export default function App({ onSalir }) {
        el producto de otra. */
     setDatosDeFila(null);
     setAvisoParecidos(null); setParecidosVistos(false);
+    setEditAsistida(null); setPreviaEdicion(null);
   }
   function cambiarNegocio(id) {
     const w = workspaces.find((x) => x.id === id); if (!w) return;
@@ -1466,6 +1474,22 @@ export default function App({ onSalir }) {
 
   async function confirmar() {
     if (!producto || !validacion || !validacion.ok) return;
+    /* PUNTO A · si esto es una EDICIÓN asistida, no se crea nada: se actualiza
+       el producto de partida, por su ID, con la misma puerta que la edición
+       manual — y siempre con el antes/después delante. */
+    if (editAsistida) {
+      const actual = catalogo.find((p) => String(p.idInterno) === String(editAsistida.idInterno));
+      if (!actual) { setAviso({ tipo: "err", texto: "El producto que estabas editando ya no está en el catálogo." }); setEditAsistida(null); return; }
+      const r = Edicion.planearEdicionAsistida(actual, producto, {
+        catalogo, validar, avisosDe: advertenciasRef, firma: editAsistida.firma });
+      if (!r.ok) {
+        setAviso({ tipo: "err", texto: r.motivo });
+        if (r.rehacer) setEditAsistida({ ...editAsistida, firma: Edicion.firmaDeProducto(actual) });
+        return;
+      }
+      setPreviaEdicion({ tipo: "asistida", actual, resultado: r });
+      return;
+    }
     /* ══ COMPUERTA DE CATEGORÍAS, también en el chat ══
        La regla es del sistema, no del lote: ninguna categoría entra al
        vocabulario sin aprobación. Aquí se resuelve EN EL MOMENTO (hay una
@@ -1669,6 +1693,20 @@ export default function App({ onSalir }) {
   }
 
   function abrirEdicion(p) { setEditId(p.id); setEditData({ ...p }); }
+
+  /* PUNTO A · EDITAR CON EL ASISTENTE. Se abre el chat con el producto cargado
+     POR SU ID —nunca por referencia, que es lo que el asistente reescribe— y se
+     firma el estado de partida. */
+  function abrirEdicionAsistida(p) {
+    if (!p.idInterno) { setAviso({ tipo: "err", texto: "Ese producto no tiene ID permanente todavía; recarga el negocio e inténtalo de nuevo." }); return; }
+    setEditAsistida({ idInterno: p.idInterno, firma: Edicion.firmaDeProducto(p) });
+    setVista("crear");
+    setChat([{ from: "asistente", text: "Vamos a corregir «" + p.nombre + "». Dime qué hay que cambiar y lo reconstruyo con el estándar.", opciones: [] }]);
+    setMessages([{ role: "user", content: "Corrige este producto: " + JSON.stringify({
+      nombre: p.nombre, referencia: p.referencia, categoria: p.categoria, familia: p.familia,
+      marca: p.marca, modelo: p.modelo, uso: p.uso }) }]);
+    setProducto(null); setValidacion(null); setPropuestas([]);
+  }
   async function guardarEdicion() {
     const actual = catalogo.find((p) => p.id === editId);
     if (!actual) { setAviso({ tipo: "err", texto: "Ese producto ya no está en el catálogo." }); return; }
@@ -1712,12 +1750,26 @@ export default function App({ onSalir }) {
       setAviso({ tipo: "err", texto: "No se puede guardar: " + r.motivo });
       return;
     }
+    /* PUNTO A · el antes/después es OBLIGATORIO en los dos caminos. Antes, el
+       formulario manual guardaba directo: se corregía un campo y no había forma
+       de ver qué más se movía con él. */
+    setPreviaEdicion({ tipo: "manual", actual, resultado: r });
+  }
+
+  /* Escribe lo que se acaba de ver. Uno solo para los dos caminos: si cada uno
+     escribiera por su lado volverían a divergir, que es de lo que va la
+     lección 1 de todo este ciclo. */
+  async function aplicarEdicionVista() {
+    if (!previaEdicion) return;
+    const r = previaEdicion.resultado;
     try {
       // Solo se comparte cómo se deletrea la clave; la escritura, el manejo de
       // errores y el mensaje siguen siendo de esta puerta.
       await storage.set(claveProducto(wsId, r.producto.id), JSON.stringify(r.producto));
       setCatalogo(catalogo.map((p) => (p.id === r.producto.id ? r.producto : p)));
-      setEditId(null); setEditData(null);
+      setEditId(null); setEditData(null); setPreviaEdicion(null);
+      const asistida = previaEdicion.tipo === "asistida";
+      if (asistida) { setEditAsistida(null); nuevaConversacion(ws); }
       const obs = (r.observaciones || []).length;
       setAviso({ tipo: "ok", texto: "Producto actualizado." + (obs ? " Quedó con " + obs + (obs === 1 ? " observación." : " observaciones.") : "") });
       await anotarEnBitacora(r.entrada);          // aislado: ya está guardado
@@ -1750,7 +1802,10 @@ export default function App({ onSalir }) {
      escribir el valor a que esté aplicado. */
   function planearMasiva() {
     if (!masiva) return;
-    const filtro = { [masiva.por]: masiva.valor };
+    /* Si viene de un hallazgo, el grupo son ESOS productos y no una categoría:
+       el hallazgo ya los eligió, y volver a filtrar por categoría metería
+       productos sanos en la corrección. */
+    const filtro = masiva.idsDeAuditoria ? { ids: masiva.idsDeAuditoria } : { [masiva.por]: masiva.valor };
     const cambios = { [masiva.campo]: masiva.nuevo };
     const plan = Edicion.planearMasiva(catalogo, filtro, cambios, { validar, avisosDe: advertenciasRef });
     setMasiva((m) => ({ ...m, filtro, cambios, plan }));
@@ -3611,9 +3666,9 @@ export default function App({ onSalir }) {
             <h2 style={{ color: C.navy }} className="font-bold flex items-center gap-2"><Package size={18} />Catálogo · {ws.submarca}</h2>
             <div className="flex flex-wrap gap-2 items-center">
               <input ref={fileRef} type="file" accept=".xlsx,.xls,.csv" onChange={importarEstructurado} style={{ display: "none" }} />
-              <ToolBtn onClick={() => fileRef.current && fileRef.current.click()} icon={<Upload size={14} />} label="Importar estructurado" />
-              <ToolBtn onClick={descargarPlantilla} icon={<Download size={14} />} label="Plantilla" />
-              <ToolBtn onClick={() => exportar(null)} icon={<Download size={14} />} label="Exportar todo" />
+              <ToolBtn onClick={() => fileRef.current && fileRef.current.click()} icon={<Upload size={14} />} label="Importar estructurado" ayuda={Guia.AYUDAS["importar-estructurado"]} />
+              <ToolBtn onClick={descargarPlantilla} icon={<Download size={14} />} label="Plantilla" ayuda={Guia.AYUDAS["plantilla"]} />
+              <ToolBtn onClick={() => exportar(null)} icon={<Download size={14} />} label="Exportar todo" ayuda={Guia.AYUDAS["exportar-todo"]} />
               {/* PUNTO J · desde la última exportación. La fecha sale de la
                   bitácora —por eso hacía falta registrarlas— y solo aparece si
                   de verdad hubo una: un botón que no puede hacer nada estorba. */}
@@ -3623,11 +3678,12 @@ export default function App({ onSalir }) {
                 const n = catalogo.filter((p) => Number(p.guardadoEn || 0) > ult.en).length;
                 return (
                   <ToolBtn onClick={() => exportar(null, ult.en)} icon={<Download size={14} />}
-                    label={"Solo lo cambiado (" + n + ")"} />
+                    label={"Solo lo cambiado (" + n + ")"} ayuda={Guia.AYUDAS["solo-cambiado"]} />
                 );
               })()}
-              <ToolBtn onClick={() => setVerBitacora("todo")} icon={<History size={14} />} label="Historial" />
-              <ToolBtn onClick={abrirMasiva} icon={<Layers size={14} />} label="Cambiar un grupo" />
+              <ToolBtn onClick={() => setVerGuia("crear")} icon={<GraduationCap size={14} />} label="¿Por dónde empiezo?" />
+              <ToolBtn onClick={() => setVerBitacora("todo")} icon={<History size={14} />} label="Historial" ayuda={Guia.AYUDAS["historial"]} />
+              <ToolBtn onClick={abrirMasiva} icon={<Layers size={14} />} label="Cambiar un grupo" ayuda={Guia.AYUDAS["cambiar-grupo"]} />
               <ToolBtn onClick={() => {
                 const todas = {};
                 for (const g of grupos) todas["F:" + g.familia] = true;
@@ -3729,6 +3785,18 @@ export default function App({ onSalir }) {
                 </div>
                 <div className="flex items-center gap-2">
                   {audit.hallazgos.length > 0 && <ToolBtn onClick={exportarAuditoria} icon={<Download size={13} />} label="Exportar informe" />}
+                  {/* PUNTO B · el camino masivo. Cuando el hallazgo es uniforme
+                      —la misma familia mal escrita en 23 productos— se arregla
+                      de una vez, por el MISMO sitio que la edición por grupo:
+                      vista previa, firma y bitácora. No se duplica nada. */}
+                  {auditTipo && auditLista.length > 1 && (
+                    <ToolBtn onClick={() => {
+                      const ids = auditLista.map((h) => h.p.idInterno).filter(Boolean);
+                      setMasiva({ por: "categoria", valor: "", campo: "familia", nuevo: "", plan: null,
+                        motivo: "corrección de auditoría: " + auditTipo, idsDeAuditoria: ids });
+                      setAuditAbierta(false);
+                    }} icon={<Layers size={13} />} label={"Corregir los " + auditLista.length + " de una vez"} />
+                  )}
                   <button onClick={() => setAuditAbierta(false)} style={{ background: "none", border: "none", color: C.muted, cursor: "pointer" }} className="text-xs underline">cerrar</button>
                 </div>
               </div>
@@ -3753,6 +3821,17 @@ export default function App({ onSalir }) {
                         <span style={{ fontFamily: F.mono, color: C.cyanD }} className="shrink-0">{h.p.referencia || "—"}</span>
                         <span style={{ color: C.navy }} className="font-medium truncate max-w-[26ch]">{h.p.nombre || "(sin nombre)"}</span>
                         <span style={{ color: C.muted }} className="flex-1 min-w-[200px]">{h.detalle}</span>
+                        {/* PUNTO B · los mismos dos caminos que en el catálogo.
+                            Un hallazgo que solo se puede leer obliga a ir a
+                            buscar el producto a mano, y entonces no se corrige. */}
+                        <span className="flex items-center gap-1 shrink-0">
+                          <button onClick={() => { const p = catalogo.find((x) => x.id === h.p.id); if (p) { setAuditAbierta(false); setVista("catalogo"); abrirEdicion(p); } }}
+                            title="Corregir aquí" style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 6, color: C.navy, cursor: "pointer" }}
+                            className="p-1 in-hover"><Pencil size={12} /></button>
+                          <button onClick={() => { const p = catalogo.find((x) => x.id === h.p.id); if (p) { setAuditAbierta(false); abrirEdicionAsistida(p); } }}
+                            title="Que lo arregle el asistente" style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 6, color: C.cyanD, cursor: "pointer" }}
+                            className="p-1 in-hover"><MessageSquare size={12} /></button>
+                        </span>
                       </div>
                     ))}
                     {auditLista.length > 150 && <div style={{ color: C.muted }} className="px-3 py-2 text-xs text-center">… y {auditLista.length - 150} más — descarga el informe completo en Excel.</div>}
@@ -4072,6 +4151,7 @@ export default function App({ onSalir }) {
                                               className="p-1 in-hover"><Check size={13} /></button>
                                           );
                                         })()}
+                                        <button onClick={() => abrirEdicionAsistida(p)} title="Editar con el asistente: lo reconstruye con el estándar" style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 6, color: C.cyanD, cursor: "pointer" }} className="p-1 in-hover"><MessageSquare size={13} /></button>
                                         <button onClick={() => abrirEdicion(p)} title="Editar" style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 6, color: C.navy, cursor: "pointer" }} className="p-1 in-hover"><Pencil size={13} /></button>
                                         <button onClick={() => setDelId(p.id)} title="Enviar a la papelera" style={{ background: C.redbg, border: "1px solid " + C.red, borderRadius: 6, color: C.red, cursor: "pointer" }} className="p-1 in-hover"><Trash2 size={13} /></button>
                                       </>
@@ -4693,6 +4773,57 @@ export default function App({ onSalir }) {
         </div>
       )}
 
+      {/* ===== PUNTO C · LA GUÍA, SIEMPRE DISPONIBLE ===== */}
+      {verGuia && (
+        <Modal titulo="¿Por dónde empiezo?" icono={<GraduationCap size={15} style={{ color: C.cyanD }} />}
+          cerrar={() => setVerGuia(null)} ancho={620}>
+          <div className="flex flex-wrap gap-1.5 mb-3">
+            {Guia.TAREAS.map((t) => (
+              <button key={t.id} onClick={() => setVerGuia(t.id)}
+                style={{ background: verGuia === t.id ? C.cyan : C.sup, color: verGuia === t.id ? C.sobreCian : C.text,
+                  border: "1px solid " + (verGuia === t.id ? C.cyan : C.line), borderRadius: 999, cursor: "pointer", fontFamily: F.sans }}
+                className="px-3 py-1 text-xs font-medium in-hover">{t.titulo}</button>
+            ))}
+          </div>
+          {(() => {
+            const t = Guia.tarea(verGuia);
+            if (!t) return null;
+            return (
+              <>
+                <div style={{ color: C.muted }} className="text-xs mb-2">{t.cuando}</div>
+                <ol className="space-y-1.5">
+                  {t.pasos.map((p, i) => (
+                    <li key={i} className="flex gap-2 items-start">
+                      <span style={{ background: C.cyan, color: C.sobreCian, borderRadius: 999, minWidth: 20, height: 20, fontFamily: F.mono }}
+                        className="text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">{i + 1}</span>
+                      <span style={{ color: C.text }} className="text-sm leading-relaxed">{p}</span>
+                    </li>
+                  ))}
+                </ol>
+                <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 8 }} className="mt-3 px-2.5 py-2">
+                  <Lbl>Ojo con esto</Lbl>
+                  <div style={{ color: C.text }} className="text-xs leading-relaxed">{t.ojo}</div>
+                </div>
+              </>
+            );
+          })()}
+        </Modal>
+      )}
+
+      {/* ===== ANTES / DESPUÉS. Obligatorio en los dos caminos de edición. ===== */}
+      {previaEdicion && (
+        <Modal titulo={previaEdicion.tipo === "asistida" ? "Esto propone el asistente" : "Esto va a cambiar"}
+          icono={<Pencil size={15} style={{ color: C.cyanD }} />} cerrar={() => setPreviaEdicion(null)} ancho={560}>
+          <AntesDespues cambios={previaEdicion.resultado.cambios}
+            nombre={previaEdicion.actual.nombre}
+            observaciones={previaEdicion.resultado.observaciones} />
+          <div className="flex gap-2 mt-4 justify-end">
+            <BotonSec onClick={() => setPreviaEdicion(null)}>Cancelar</BotonSec>
+            <BotonPri onClick={aplicarEdicionVista}>Aplicar los cambios</BotonPri>
+          </div>
+        </Modal>
+      )}
+
       {/* ===== ¿YA HAY ALGO PARECIDO? Avisa y deja decidir. ===== */}
       {avisoParecidos && (
         <Modal titulo="Puede que este producto ya exista" icono={<Copy size={15} style={{ color: C.cyanD }} />}
@@ -4925,7 +5056,7 @@ export default function App({ onSalir }) {
               )}
               <div className="flex gap-2 mt-4 justify-end">
                 <BotonSec onClick={() => setMasiva(null)}>Cancelar</BotonSec>
-                <BotonPri onClick={planearMasiva} deshabilitado={!masiva.valor || !String(masiva.nuevo).trim()}>Ver qué pasaría</BotonPri>
+                <BotonPri onClick={planearMasiva} deshabilitado={(!masiva.valor && !masiva.idsDeAuditoria) || !String(masiva.nuevo).trim()}>Ver qué pasaría</BotonPri>
               </div>
             </>
           ) : (
@@ -5061,9 +5192,12 @@ function TabBtn({ active, onClick, icon, label }) {
       className="px-3 py-1 font-semibold transition-colors flex items-center gap-1 in-hover">{icon}{label}</button>
   );
 }
-function ToolBtn({ onClick, icon, label }) {
+/* PUNTO C · la ayuda va JUNTO al botón, no solo en una pantalla aparte: nadie
+   busca ayuda de algo que no sabe que existe. Se pone como `title` —aparece al
+   pasar por encima, sin ocupar sitio— y la guía completa sigue a un clic. */
+function ToolBtn({ onClick, icon, label, ayuda }) {
   return (
-    <button onClick={onClick}
+    <button onClick={onClick} title={ayuda || label}
       style={{ background: C.sup, color: C.text, border: "1px solid " + C.line, borderRadius: 8, cursor: "pointer", fontFamily: F.sans }}
       className="px-2.5 py-1.5 text-xs font-medium flex items-center gap-1 in-hover">{icon}{label}</button>
   );

@@ -173,6 +173,56 @@ const ok = (n, c, x) => { if (c) { pass++; console.log("  ✓ " + n); } else { f
       E.auditarGrupo(catalogo(), { categoria: "ACCESORIOS PVC" }, ["familia"]).informe[0].disperso === false);
   }
 
+  console.log("— EDITAR CON EL ASISTENTE: LOS TRES CUIDADOS —");
+  {
+    const cat = catalogo();
+    const actual = cat[0];
+    /* 1 · Se carga por ID: el asistente reescribe la referencia, que es para lo
+       que sirve, así que emparejar por ella perdería el vínculo. */
+    const r = E.planearEdicionAsistida(actual,
+      { idInterno: actual.idInterno, nombre: 'TUBO PVC PRESIÓN 1"', referencia: "TB-PVC-PR-1" },
+      { catalogo: cat, validar, avisosDe: advertenciasRef });
+    ok("la propuesta se aplica aunque cambie la referencia", r.ok, r.motivo);
+    ok("el ID sigue siendo el mismo", r.producto.idInterno === actual.idInterno);
+    ok("y queda como cambio del asistente en la bitácora", r.entrada.origen === "asistente");
+    ok("con el antes y el después de cada campo", r.cambios.length === 2 && r.cambios.every((c) => c.de !== undefined));
+  }
+  {
+    /* 2 · La firma: si el producto cambió mientras el chat pensaba, la propuesta
+       está construida sobre algo que ya no existe. */
+    const cat = catalogo();
+    const firma = E.firmaDeProducto(cat[0]);
+    ok("la firma de un producto es estable", firma === E.firmaDeProducto({ ...cat[0] }));
+    ok("y cambia si cambia un campo editable", firma !== E.firmaDeProducto({ ...cat[0], marca: "OTRA" }));
+    const movido = { ...cat[0], nombre: "OTRO NOMBRE YA GUARDADO" };
+    const r = E.planearEdicionAsistida(movido, { nombre: "LO QUE PROPUSO" }, { catalogo: cat, validar, firma });
+    ok("con el producto ya cambiado, la propuesta NO se aplica", !r.ok);
+    ok("y se pide rehacerla, no se descarta el trabajo", r.rehacer === true);
+    ok("la firma correcta sí deja pasar",
+      E.planearEdicionAsistida(cat[0], { marca: "PAVCO NUEVA" }, { catalogo: cat, validar, firma }).ok);
+  }
+  {
+    /* 3 · Una propuesta que toca la identidad se descarta ENTERA. */
+    const cat = catalogo();
+    const r = E.planearEdicionAsistida(cat[0],
+      { idInterno: ID("Z"), nombre: "NOMBRE BUENÍSIMO", marca: "PAVCO" }, { catalogo: cat, validar });
+    ok("una propuesta con otro ID se rechaza", !r.ok);
+    ok("y se dice por qué: no es de fiar en NINGUNA de sus partes", /no es de fiar en ninguna/.test(r.motivo));
+    ok("sin ID en la propuesta se acepta (no todas lo devuelven)",
+      E.planearEdicionAsistida(cat[0], { marca: "TRUPER" }, { catalogo: cat, validar }).ok);
+  }
+  {
+    const cat = catalogo();
+    ok("un campo vacío en la propuesta NO borra el que había",
+      E.planearEdicionAsistida(cat[0], { marca: "", nombre: "NUEVO" }, { catalogo: cat, validar }).producto.marca === "PAVCO");
+    ok("un campo que no es editable se ignora",
+      E.planearEdicionAsistida(cat[0], { nombre: "X", guardadoEn: 999 }, { catalogo: cat, validar }).producto.guardadoEn === undefined);
+    ok("una referencia que choca con otro producto se bloquea igual",
+      !E.planearEdicionAsistida(cat[0], { referencia: "TB-PVC-2" }, { catalogo: cat, validar }).ok);
+    ok("sin producto no revienta", !E.planearEdicionAsistida(null, { nombre: "X" }, {}).ok);
+    ok("sin propuesta tampoco", !E.planearEdicionAsistida(cat[0], null, {}).ok);
+  }
+
   console.log("\nRESULTADO edición: " + pass + " ✓ / " + fail + " ✗");
   process.exit(fail ? 1 : 0);
 })();
