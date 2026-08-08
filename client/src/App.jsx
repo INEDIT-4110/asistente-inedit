@@ -456,6 +456,21 @@ function filtrarCatalogo(catalogo, q) {
 
 /* ---- Excel ---- */
 const COLS = ["Familia", "Categoria", "Nombre", "Referencia", "Marca", "Modelo", "Nivel", "CodigoBarras", "Enlace"];
+/* Lee el libro diciendo SIEMPRE que el texto es UTF-8.
+
+   Sin esto, un CSV en UTF-8 sin BOM se interpretaba con la codificación del
+   sistema y las tildes salían rotas: «TUBERÍA DE PRESIÓN» entraba al catálogo
+   como «TUBERÃA DE PRESIÃN», y como la compuerta compara texto, se leía como
+   una categoría NUEVA — así que el producto quedaba retenido por un acento.
+   Medido al verificar la importación con un archivo de prueba.
+
+   A los .xlsx no les afecta —el formato lleva su codificación dentro— y por eso
+   no había salido antes: el camino normal es la plantilla, que es .xlsx. Pero
+   el selector acepta .csv, y quien exporte de Excel en español sube justo eso. */
+function leerLibro(datos, XLSXmod) {
+  return (XLSXmod || XLSX).read(datos, { type: "array", codepage: 65001 });
+}
+
 function descargarWB(nombre, filas, header) {
   const ws = XLSX.utils.json_to_sheet(filas, { header: header || COLS });
   const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "Productos");
@@ -2073,7 +2088,7 @@ export default function App({ onSalir }) {
          medias que desmentir. */
       let filas;
       try {
-        const wb = XLSX.read(ev.target.result, { type: "array" });
+        const wb = leerLibro(ev.target.result);
         const r = Plantillas.leerLibro(wb, XLSX);
         if (r.error) { setAviso({ tipo: "err", texto: r.error }); return; }
         filas = r.filas;
@@ -2259,7 +2274,7 @@ export default function App({ onSalir }) {
     const reader = new FileReader();
     reader.onload = (ev) => {
       try {
-        const wb = XLSX.read(ev.target.result, { type: "array" });
+        const wb = leerLibro(ev.target.result);
         const r = Plantillas.leerLibro(wb, XLSX);
         if (r.error) { setAviso({ tipo: "err", texto: r.error }); return; }
         if (!r.filas.length) { setAviso({ tipo: "err", texto: "La hoja «" + r.hoja + "» no tiene ninguna fila con descripción." }); return; }
