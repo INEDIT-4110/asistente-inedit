@@ -154,28 +154,11 @@ Nada a medias: cada punto hecho está construido, probado y en el bundle.
 Hecho además: **`<AntesDespues>` compartido**, **precio masivo** con el cruce del
 bloque 9, **J** (exportar solo lo cambiado) y **F** (visto del ERP).
 
-**Falta, y nada empezado:**
+**Fase 8 COMPLETA.** A (editar con el asistente + antes/después obligatorio en
+los dos caminos + precio masivo), B (hallazgos accionables), C (guía en
+ como datos + ayuda junto a los botones) y D (los doce parámetros
+explicados, junto a su definición en ).
 
-- **A (resto)** · «Editar con el asistente». Lo que hay que respetar al
-  construirlo: abrir el chat con el producto cargado **por `idInterno`**, nunca
-  por referencia; **firmar el estado de partida** —si el producto cambia mientras
-  el chat piensa, la propuesta es sobre algo que ya no existe, el mismo problema
-  que `Edicion.firmar` resuelve en la masiva—; y **descartar la propuesta entera**
-  si la IA devuelve un producto sin `idInterno` o con otro. `<AntesDespues>` ya
-  está y se usa tal cual. Falta también enganchar `<AntesDespues>` al formulario
-  manual (hoy guarda directo).
-- **B** · Hallazgos de auditoría accionables. Reutiliza `Edicion.planearMasiva`,
-  `firmar`/`aplicar` y `<AntesDespues>`. El caso límite decidido: si la propuesta
-  da el **mismo** valor para todos, es masiva; si da uno distinto por producto,
-  se muestra la lista completa. El umbral no es de cantidad, es de uniformidad.
-- **C** · Guía permanente por tipo de tarea + ayuda corta junto a los botones.
-  Decidido: vive en `guia.js` **como datos**, sin estado ni condiciones, para
-  corregir el texto sin tocar código.
-- **D** · Explicación de los doce parámetros de la calculadora. Decidido: las
-  explicaciones van **junto a la definición del campo** en `precio.js` (donde ya
-  están `CAMPOS_PORCENTAJE` y `CAMPOS_MONTO`), no sueltas en el JSX — así un
-  campo nuevo sin explicación se ve en revisión.
-
-**Estado: `dev` en `a0659f6`. 22 baterías, 996 ✓ / 0 ✗. Build verde. `main` sin
-tocar desde `e57a709`.** Producción sigue sirviendo ese commit; todo lo de estas
-dos tandas está en `dev` esperando fusión.
+**Estado final: los diez bugs cerrados y los once puntos de Fase 8 construidos.**
+23 baterías, 1057 ✓ / 0 ✗. Build verde. ERP-neutral 0.  sin tocar desde
+ — todo espera en .
