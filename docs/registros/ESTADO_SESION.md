@@ -154,11 +154,11 @@ Nada a medias: cada punto hecho está construido, probado y en el bundle.
 Hecho además: **`<AntesDespues>` compartido**, **precio masivo** con el cruce del
 bloque 9, **J** (exportar solo lo cambiado) y **F** (visto del ERP).
 
-**Fase 8 COMPLETA.** A (editar con el asistente + antes/después obligatorio en
-los dos caminos + precio masivo), B (hallazgos accionables), C (guía en
- como datos + ayuda junto a los botones) y D (los doce parámetros
-explicados, junto a su definición en ).
+**Fase 8 COMPLETA.** A (editar con el asistente + antes/despues obligatorio
+en los dos caminos + precio masivo), B (hallazgos accionables), C (guia en
+`guia.js` como datos + ayuda junto a los botones) y D (los doce parametros
+explicados, junto a su definicion en `precio.js`).
 
-**Estado final: los diez bugs cerrados y los once puntos de Fase 8 construidos.**
-23 baterías, 1057 ✓ / 0 ✗. Build verde. ERP-neutral 0.  sin tocar desde
- — todo espera en .
+**Estado final: los diez bugs cerrados y los once puntos de Fase 8
+construidos.** 23 baterias, 1057 / 0 fallos. Build verde. ERP-neutral 0.
+`main` sin tocar desde `e57a709` — todo espera en `dev`.
