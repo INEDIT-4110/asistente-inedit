@@ -4210,26 +4210,26 @@ export default function App({ onSalir }) {
                 <datalist id="cats-precio">{cats.map((c) => <option key={c} value={c} />)}</datalist>
               </Campo>
               <div className="grid grid-cols-2 gap-3">
-                <Campo label="Costo del proveedor (sin IVA)">
+                <Campo label="Costo del proveedor (sin IVA)" campo="costoSinIva">
                   <input value={calc.campos.costoSinIva} onChange={(e) => set("costoSinIva", e.target.value)} style={inp} className="w-full px-3 py-2 text-sm outline-none" placeholder="7.500" />
                 </Campo>
-                <Campo label="Margen objetivo">
+                <Campo label="Margen objetivo" campo="margenObjetivo">
                   <input value={calc.campos.objetivo} onChange={(e) => set("objetivo", e.target.value)} style={inp} className="w-full px-3 py-2 text-sm outline-none" placeholder="30" />
                 </Campo>
-                <Campo label="Flete por unidad (opcional)">
+                <Campo label="Flete por unidad (opcional)" campo="fleteUnitario">
                   <input value={calc.campos.fleteUnitario} onChange={(e) => set("fleteUnitario", e.target.value)} style={inp} className="w-full px-3 py-2 text-sm outline-none" placeholder="0" />
                 </Campo>
-                <Campo label="Rotación al año (opcional)">
+                <Campo label="Rotación al año (opcional)" campo="rotacion">
                   <input value={calc.campos.rotacion} onChange={(e) => set("rotacion", e.target.value)} style={inp} className="w-full px-3 py-2 text-sm outline-none" placeholder="12" />
                 </Campo>
                 {/* La merma SOLO aparece si la categoría está marcada como
                     perecedera: cero fricción en el resto (Parte 5 de la spec). */}
                 {perecedera && (
-                  <Campo label="Merma (categoría perecedera)">
+                  <Campo label="Merma (categoría perecedera)" campo="merma">
                     <input value={calc.campos.merma} onChange={(e) => set("merma", e.target.value)} style={inp} className="w-full px-3 py-2 text-sm outline-none" placeholder="5%" />
                   </Campo>
                 )}
-                <Campo label="Precio del mercado (opcional)">
+                <Campo label="Precio del mercado (opcional)" campo="precioMercado">
                   <input value={calc.campos.precioMercado} onChange={(e) => set("precioMercado", e.target.value)} style={inp} className="w-full px-3 py-2 text-sm outline-none" placeholder="12.900" />
                 </Campo>
               </div>
@@ -4260,6 +4260,14 @@ export default function App({ onSalir }) {
                   <div className="grid grid-cols-2 gap-2 text-xs">
                     {[["ivaVenta", "IVA de venta", "19%"], ["margenPiso", "Margen piso", "25%"], ["margenOptimo", "Margen óptimo", "55%"], ["retefuente", "Retefuente", "0%"], ["reteica", "Reteica", "0%"]].map(([k, lbl, ph]) => (
                       <label key={k} className="block"><span style={{ color: C.muted }}>{lbl}</span>
+                        {/* PUNTO D · qué es y qué pasa si se deja mal, aquí
+                            mismo. Doce campos sin una palabra de explicación era
+                            pedirle a un ferretero que adivinara contabilidad. */}
+                        {Precio.explicacion(k) && (
+                          <span style={{ color: C.muted }} className="block text-[10px] leading-snug mt-0.5">
+                            {Precio.explicacion(k).que} <b>Si lo dejas mal:</b> {Precio.explicacion(k).siFalta}
+                          </span>
+                        )}
                         <input defaultValue={g[k] !== undefined ? g[k] : ""} placeholder={ph} style={inp} className="w-full px-2 py-1 mt-0.5 outline-none"
                           onBlur={(e) => { const p = Precio.parsearPorcentaje(e.target.value); if (p.ok) guardarCfgPrecio({ ...cfgPrecio, general: { ...g, [k]: p.vacio ? undefined : p.valor } }); else setAviso({ tipo: "err", texto: p.motivo }); }} />
                       </label>
@@ -4267,6 +4275,9 @@ export default function App({ onSalir }) {
                   </div>
                   <div className="mt-3">
                     <label className="block text-xs"><span style={{ color: C.muted }}>Gastos operativos (nómina, arriendo, servicios)</span>
+                      <span style={{ color: C.muted }} className="block text-[10px] leading-snug mt-0.5">
+                        {Precio.explicacion("gastosOperativos").que} <b>Si lo dejas mal:</b> {Precio.explicacion("gastosOperativos").siFalta}
+                      </span>
                       <input defaultValue={g.gastosOperativos !== undefined ? g.gastosOperativos : ""} placeholder="18%" style={inp} className="w-full px-2 py-1 mt-0.5 text-xs outline-none"
                         onBlur={(e) => { const p = Precio.parsearPorcentaje(e.target.value); if (p.ok) guardarCfgPrecio({ ...cfgPrecio, general: { ...g, gastosOperativos: p.vacio ? undefined : p.valor } }); else setAviso({ tipo: "err", texto: p.motivo }); }} />
                     </label>
@@ -5205,7 +5216,33 @@ function ToolBtn({ onClick, icon, label, ayuda }) {
 function Lbl({ children }) {
   return <div style={{ color: C.muted, fontFamily: F.mono, letterSpacing: "0.08em" }} className="text-[10px] uppercase mb-1">{children}</div>;
 }
-function Campo({ label, children }) { return <div className="mb-3"><Lbl>{label}</Lbl><div className="text-sm">{children}</div></div>; }
+/* PUNTO D · el campo lleva su explicación al lado. `campo` es la clave técnica
+   (gastosOperativos, margenPiso…) y el texto sale de `precio.js`, donde vive
+   junto a la definición. Se despliega al pulsar: quien ya lo sabe no tiene que
+   leerlo cada vez, y quien no, no tiene que ir a buscarlo a ninguna parte. */
+function Campo({ label, children, campo }) {
+  const e = campo ? Precio.explicacion(campo) : null;
+  return (
+    <div className="mb-3">
+      <div className="flex items-center gap-1.5">
+        <Lbl>{label}</Lbl>
+        {e && (
+          <details className="mb-1">
+            <summary style={{ color: C.cyanD, cursor: "pointer", listStyle: "none" }}
+              className="text-[10px] font-bold select-none in-hover" title="Qué es y por qué importa">¿qué es?</summary>
+            <div style={{ background: C.cyanSoft, border: "1px solid " + C.cyan, borderRadius: 8, color: C.text }}
+              className="text-[11px] leading-relaxed p-2 mt-1 absolute z-10 max-w-xs shadow">
+              <div>{e.que}</div>
+              <div className="mt-1"><b>Por qué importa:</b> {e.porque}</div>
+              <div className="mt-1" style={{ color: C.muted }}><b>Si lo dejas mal:</b> {e.siFalta}</div>
+            </div>
+          </details>
+        )}
+      </div>
+      <div className="text-sm">{children}</div>
+    </div>
+  );
+}
 function EditField({ label, val, onCh, mono }) {
   return (
     <div>
